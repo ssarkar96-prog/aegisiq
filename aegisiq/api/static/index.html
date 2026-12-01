@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AegisIQ — Evidence-Grounded Enterprise Intelligence</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header>
+    <div class="brand"><span class="logo">◆</span> AegisIQ <small>evidence-grounded enterprise intelligence</small></div>
+    <div class="hdr-right">
+      <input id="apikey" class="apikey" type="password" placeholder="API key (optional in dev mode)" />
+      <div id="status" class="status">connecting…</div>
+    </div>
+  </header>
+
+  <main>
+    <aside>
+      <h2>Detected anomalies</h2>
+      <p class="hint">Revenue declines and expense spikes found in the SQL data. Click one to run an automated investigation.</p>
+      <ul id="anomalies"></ul>
+    </aside>
+
+    <section class="workspace">
+      <form id="ask">
+        <input id="question" autocomplete="off" placeholder="Ask a business question, e.g. Why did Cloud Suite revenue fall in EMEA in Q3 2025?" />
+        <button type="submit">Ask</button>
+      </form>
+      <div class="examples" id="examples"></div>
+
+      <div id="result" class="hidden">
+        <div class="answer-head">
+          <span id="intent" class="pill"></span>
+          <span id="confidence" class="pill"></span>
+          <span id="grounding" class="pill"></span>
+        </div>
+        <div id="answer" class="answer"></div>
+
+        <div id="hypotheses-wrap" class="hidden">
+          <h3>Hypotheses tested</h3>
+          <table id="hypotheses"><thead><tr><th>Hypothesis</th><th>Status</th><th>Support</th><th>Evidence</th></tr></thead><tbody></tbody></table>
+        </div>
+
+        <div id="impact-wrap" class="hidden">
+          <h3>Impact check</h3>
+          <div id="impact" class="impact"></div>
+        </div>
+        <div id="unexplained-wrap" class="hidden">
+          <h3>Unexplained evidence (needs human review)</h3>
+          <div id="unexplained" class="muted"></div>
+        </div>
+
+        <h3>Evidence</h3>
+        <div id="evidence"></div>
+
+        <details>
+          <summary>Claim validation</summary>
+          <table id="claims"><thead><tr><th>Claim</th><th>Cites</th><th>Support</th><th>Grounded</th></tr></thead><tbody></tbody></table>
+        </details>
+        <details>
+          <summary>Agent trace</summary>
+          <ol id="trace"></ol>
+        </details>
+      </div>
+    </section>
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>

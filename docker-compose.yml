@@ -1,0 +1,27 @@
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.12.4
+    ports: ["6333:6333"]
+    volumes: ["qdrant_data:/qdrant/storage"]
+
+  api:
+    build: .
+    ports: ["8000:8000"]
+    environment:
+      AEGIS_VECTOR_BACKEND: qdrant
+      AEGIS_QDRANT_URL: http://qdrant:6333
+      AEGIS_EMBEDDING_BACKEND: sentence-transformers
+      # AEGIS_LLM_MODEL: anthropic:claude-sonnet-4-5   # optional; also set ANTHROPIC_API_KEY
+    depends_on: [qdrant]
+
+  mcp:
+    build: .
+    command: ["python", "-m", "aegisiq.mcp_server", "--http"]
+    ports: ["8001:8000"]
+    environment:
+      AEGIS_VECTOR_BACKEND: qdrant
+      AEGIS_QDRANT_URL: http://qdrant:6333
+    depends_on: [qdrant]
+
+volumes:
+  qdrant_data:

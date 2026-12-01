@@ -1,0 +1,48 @@
+:root {
+  --bg: #f6f7f9; --panel: #fff; --ink: #1c2430; --muted: #6b7685; --line: #e3e7ed;
+  --accent: #2f5bea; --ok: #1f8a4c; --warn: #b7791f; --bad: #c2410c;
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font-size: 14px; }
+header { display: flex; justify-content: space-between; align-items: center; padding: 14px 24px; background: #121a26; color: #fff; }
+.brand { font-weight: 700; font-size: 18px; }
+.brand small { font-weight: 400; color: #9fb0c8; margin-left: 8px; font-size: 13px; }
+.logo { color: #7aa2ff; }
+.status { color: #9fb0c8; font-size: 12px; }
+main { display: grid; grid-template-columns: 300px 1fr; gap: 20px; padding: 20px 24px; max-width: 1400px; margin: 0 auto; }
+aside, .workspace { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+h2 { font-size: 15px; margin: 0 0 6px; } h3 { font-size: 14px; margin: 22px 0 8px; }
+.hint, .muted { color: var(--muted); font-size: 12px; }
+#anomalies { list-style: none; padding: 0; margin: 12px 0 0; }
+#anomalies li { border: 1px solid var(--line); border-left: 4px solid var(--warn); border-radius: 8px; padding: 10px; margin-bottom: 8px; cursor: pointer; }
+#anomalies li:hover { background: #f1f4ff; }
+#anomalies li.sev-high { border-left-color: var(--bad); }
+#anomalies li.sev-low { border-left-color: #94a3b8; }
+.a-title { font-weight: 600; } .a-sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+form { display: flex; gap: 8px; }
+input { flex: 1; padding: 11px 12px; border: 1px solid var(--line); border-radius: 8px; font-size: 14px; }
+button { background: var(--accent); color: #fff; border: 0; border-radius: 8px; padding: 0 18px; font-weight: 600; cursor: pointer; }
+.examples { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; }
+.ex { background: #eef2ff; color: #2b3f8f; font-weight: 500; padding: 6px 10px; font-size: 12px; }
+.hidden { display: none !important; }
+.answer-head { display: flex; gap: 6px; margin-top: 18px; }
+.pill { background: #eef1f5; border-radius: 99px; padding: 3px 10px; font-size: 12px; }
+.conf-high { background: #e3f6ea; color: var(--ok); } .conf-medium { background: #fdf3e1; color: var(--warn); } .conf-low { background: #fde8e1; color: var(--bad); }
+.answer { font-size: 15px; line-height: 1.6; margin-top: 10px; padding: 14px; background: #fbfcfe; border: 1px solid var(--line); border-radius: 8px; }
+.cite { display: inline-block; font-size: 11px; background: var(--accent); color: #fff; border-radius: 4px; padding: 0 5px; text-decoration: none; vertical-align: 1px; }
+.ev { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; }
+.ev:target { outline: 2px solid var(--accent); }
+.ev-head { font-size: 13px; } .ev-text { color: #3a4554; margin-top: 6px; white-space: pre-wrap; line-height: 1.5; }
+.src { font-size: 11px; border-radius: 4px; padding: 1px 6px; margin: 0 4px; }
+.src-document { background: #eef2ff; color: #2b3f8f; } .src-data { background: #e3f6ea; color: var(--ok); }
+.score { float: right; color: var(--muted); font-size: 12px; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.status-supported { color: var(--ok); font-weight: 600; } .status-weak { color: var(--warn); } .status-unsupported { color: var(--muted); }
+details { margin-top: 14px; } summary { cursor: pointer; font-weight: 600; }
+#trace { font-family: ui-monospace, monospace; font-size: 12px; color: #3a4554; }
+@media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+.hdr-right { display: flex; align-items: center; gap: 12px; }
+.apikey { flex: none; width: 220px; padding: 6px 10px; font-size: 12px; background: #1f2a3a; color: #fff; border: 1px solid #33415a; }
+.impact { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #fbfcfe; line-height: 1.6; }

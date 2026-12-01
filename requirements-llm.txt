@@ -1,0 +1,3 @@
+# Optional: pick the provider package for AEGIS_LLM_MODEL (e.g. "anthropic:claude-sonnet-4-5", "openai:gpt-4o-mini")
+langchain-anthropic>=0.3
+langchain-openai>=0.2
