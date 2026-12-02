@@ -12,6 +12,8 @@ def p(svc):
     ("Virat Kohli runs in 2016", "V Kohli"), ("Thala strike rate", "MS Dhoni"), ("Hitman sixes", "RG Sharma"),
     ("What did SKY score in 2023?", "SA Yadav"), ("Bumrah wickets", "JJ Bumrah"), ("V Kohli average", "V Kohli"),
     ("how many runs did kholi score in 2016", "V Kohli"),
+    ("What was kholi's strike rate in 2016?", "V Kohli"), ("Kholi's runs in 2016", "V Kohli"),
+    ("What was Bumrah's economy in 2020?", "JJ Bumrah"),
 ])
 def test_player_resolution(p, q, player):
     assert p.parse(q).players == [player]

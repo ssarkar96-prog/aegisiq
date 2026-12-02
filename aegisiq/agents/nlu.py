@@ -150,19 +150,22 @@ class QueryParser:
         fixes: dict[str, str] = {}
 
         def fix(m: re.Match) -> str:
-            w = m.group(0)
+            full = m.group(0)
+            # keep a possessive ("kholi's" -> "kohli's"): correct the base word only
+            pm = re.fullmatch(r"(.+?)('s|')", full, flags=re.I)
+            w, suffix = (pm.group(1), pm.group(2)) if pm else (full, "")
             lw = w.lower()
             if (len(lw) < 5 or "'" in lw or lw in STOPWORDS or lw in self.vocab or lw in self.correction_targets
                     or lw in self.surnames or lw in COMMON):
-                return w
+                return full
             hit = difflib.get_close_matches(lw, self.correction_targets, n=1, cutoff=0.84)
             if not hit:  # swapped letters ("kholi" -> "kohli") among well-known surnames
                 hit = [t for t in self.famous_surnames if len(t) == len(lw) and sorted(t) == sorted(lw)
                        and sum(a != b for a, b in zip(t, lw)) <= 2][:1]
             if not hit:
-                return w
+                return full
             fixes[w] = hit[0]
-            return hit[0].title() if w[0].isupper() else hit[0]
+            return (hit[0].title() if w[0].isupper() else hit[0]) + suffix
 
         return _WORD.sub(fix, q), fixes
 
