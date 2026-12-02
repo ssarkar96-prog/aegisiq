@@ -42,12 +42,12 @@ def H(key):
 # ----------------------------------------------------------------------------- dev mode (no keys configured)
 def test_health_dev_mode(client):
     body = client.get("/health").json()
-    assert body["status"] == "ok" and body["documents"] >= 200 and body["anomalies"] == 5
+    assert body["status"] == "ok" and body["documents"] >= 1500 and body["anomalies"] > 50 and body["matches"] >= 1200
     assert body["auth"] == "disabled" and "validator" in body and "reranker" in body
 
 
 def test_query_endpoint(client):
-    r = client.post("/query", json={"question": "What was total revenue for EMEA in Q3 2025?"},
+    r = client.post("/query", json={"question": "How many runs did Virat Kohli score in 2016?"},
                     headers={"X-Request-ID": "abc123"})
     assert r.status_code == 200 and r.json()["intent"] == "data" and r.json()["validation"]["passed"]
     assert r.headers["X-Request-ID"] == "abc123" and "X-Process-Time-Ms" in r.headers
@@ -59,34 +59,32 @@ def test_query_validation_error(client):
 
 def test_anomalies_and_investigation(client):
     anomalies = client.get("/anomalies").json()
-    assert len(anomalies) == 5
-    r = client.post(f"/investigate/{anomalies[0]['anomaly_id']}")
+    assert len(anomalies) > 50
+    r = client.post("/investigate/team-mumbai-indians-2022-slump")
     assert r.status_code == 200 and r.json()["validation"]["grounding_score"] == 1.0
-    assert "impact_check" in r.json()
+    assert r.json()["key_matches"]
     assert client.post("/investigate/nope").status_code == 404
 
 
-def test_documents_metrics_sql(client):
-    assert client.get("/documents/DOC-0001").json()["doc_id"] == "DOC-0001"
+def test_documents_stats_sql(client):
+    assert client.get("/documents/S2016").json()["doc_id"] == "S2016"
     assert client.get("/documents/NOPE").status_code == 404
-    m = client.get("/metrics/revenue", params={"region": "EMEA", "start": "2025-01", "end": "2025-03"}).json()
-    assert m["total"] > 0
-    assert client.get("/metrics/profit").status_code == 422
-    assert client.post("/sql", json={"sql": "DELETE FROM revenue"}).status_code == 400
+    assert client.get("/ipl-stats", params={"q": "Kohli runs in 2016"}).json()["value"] == 973
+    assert client.post("/sql", json={"sql": "DELETE FROM matches"}).status_code == 400
 
 
 def test_ui_served(client):
-    assert "AegisIQ" in client.get("/").text
+    assert "Ask anything about the IPL" in client.get("/").text
 
 
 # ----------------------------------------------------------------------------- authentication & roles
 def test_missing_or_bad_key_is_rejected(client, secured):
-    assert client.post("/query", json={"question": "What is Project Lantern?"}).status_code == 401
+    assert client.post("/query", json={"question": "Who won IPL 2019?"}).status_code == 401
     assert client.get("/anomalies", headers=H("wrong")).status_code == 401
 
 
 def test_roles(client, secured):
-    q = {"question": "What is Project Lantern?"}
+    q = {"question": "Who won IPL 2019?"}
     assert client.post("/query", json=q, headers=H("k-viewer")).status_code == 200
     assert client.post("/sql", json={"sql": "SELECT 1 AS x"}, headers=H("k-viewer")).status_code == 403
     assert client.post("/sql", json={"sql": "SELECT 1 AS x"}, headers=H("k-analyst")).json()["rows"] == [{"x": 1}]
@@ -96,14 +94,18 @@ def test_roles(client, secured):
 
 
 def test_document_access_control(client, secured, svc):
-    memo = next(d.doc_id for d in svc.retriever.documents.values() if d.title == "Pricing Council Charter")
-    assert client.get(f"/documents/{memo}", headers=H("k-viewer")).status_code == 404  # no existence leak
-    assert client.get(f"/documents/{memo}", headers=H("k-exec")).status_code == 200
-    assert client.get(f"/documents/{memo}", headers=H("k-admin")).status_code == 200
-    q = {"question": "Who approves discount bands deeper than 20%?"}
-    seen = lambda key: [e["metadata"].get("doc_id") for e in  # noqa: E731
-                        client.post("/query", json=q, headers=H(key)).json()["evidence"]]
-    assert memo not in seen("k-viewer") and memo in seen("k-exec")
+    from aegisiq.schemas import Document
+
+    docs = list(svc.retriever.documents.values())
+    secret = Document(doc_id="SEL-1", title="Selector notes", doc_type="note", date="2026-01-01",
+                      access=["executive"], text="Selector notes: Virat Kohli fitness and form review.")
+    svc.retriever.index_documents(docs + [secret])
+    try:
+        assert client.get("/documents/SEL-1", headers=H("k-viewer")).status_code == 404  # no existence leak
+        assert client.get("/documents/SEL-1", headers=H("k-exec")).status_code == 200
+        assert client.get("/documents/SEL-1", headers=H("k-admin")).status_code == 200
+    finally:
+        svc.retriever.index_documents(docs)
 
 
 def test_rate_limit(client, secured):
@@ -126,7 +128,7 @@ def test_background_evaluation_job(client, secured):
     assert client.post("/evaluate", json={}, headers=H("k-viewer")).status_code == 403
 
 
-def test_stats(client, secured):
-    client.post("/query", json={"question": "What is Project Lantern?"}, headers=H("k-viewer"))
-    s = client.get("/stats", headers=H("k-analyst")).json()
+def test_usage(client, secured):
+    client.post("/query", json={"question": "Who won IPL 2019?"}, headers=H("k-viewer"))
+    s = client.get("/usage", headers=H("k-analyst")).json()
     assert s["queries"] >= 1 and "abstention_rate" in s

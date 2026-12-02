@@ -1,7 +1,7 @@
 """Answerability gate: abstain instead of answering from irrelevant evidence.
 
 A question is answerable when at least one evidence item *on its own*
-  1. mentions every salient named term in the question (alias-aware: "Europe" ↔ EMEA,
+  1. mentions every salient named term in the question (alias-aware: "CSK" ↔ Chennai Super Kings,
      glossary-aware: "SSO" ↔ "single sign-on"), and
   2. covers enough of the question's content, measured as **IDF-weighted** coverage (rare,
      specific words count more than generic ones) with fuzzy matching of word variants and
@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import re
 
-from aegisiq.data.catalog import CASE_SENSITIVE_ALIASES, DEPARTMENT_ALIASES, PRODUCT_ALIASES, REGION_ALIASES
+from aegisiq.data.catalog import CASE_SENSITIVE_ALIASES, entity_aliases
 from aegisiq.retrieval.glossary import load_glossary
 from aegisiq.retrieval.rerank import IdfTable, fuzzy_in
 from aegisiq.schemas import Evidence
@@ -22,12 +22,13 @@ from aegisiq.text import STOPWORDS, stem, stems
 
 _WORD = re.compile(r"[A-Za-z][A-Za-z0-9&\-]*")
 _GENERIC = {"what", "which", "who", "when", "where", "why", "how", "is", "are", "was", "were", "did", "does", "do",
-            "the", "our", "helix", "dynamics", "q1", "q2", "q3", "q4", "h1", "h2", "usd", "i"}
+            "the", "our", "ipl", "i", "indian", "premier", "league", "tell", "orange", "purple", "cap"}
 # words that carry the *shape* of a question, not its topic
 FILLER = {stem(w) for w in """get gets got many much long big allowed allow happen happened tell know give
     need want use using can could would should may might go goes going main new us we our someone something
-    add added kind type way thing things make made take taken lot day days week weeks""".split()}
-ALIAS_MAP = {**{k: v for k, v in REGION_ALIASES.items()}, **PRODUCT_ALIASES, **DEPARTMENT_ALIASES}
+    add added kind type way thing things make made take taken lot day days week weeks tell about me explain describe
+    summary summarise summarize happen happened happening know career season ipl overview story""".split()}
+ALIAS_MAP = entity_aliases()
 
 
 def salient_terms(question: str) -> list[str]:
@@ -63,6 +64,16 @@ class AnswerabilityChecker:
         terms = {t for t in stems(question) if t not in FILLER}
         alts: dict[str, set[str]] = {t: set() for t in terms}
         lowered = question.lower()
+        for alias, canon in ALIAS_MAP.items():  # "KKR" is covered by "Kolkata Knight Riders"
+            if re.search(rf"(?<![\w]){re.escape(alias)}(?![\w])", lowered):
+                for t in stems(alias):
+                    if t in alts:
+                        alts[t] |= stems(canon)
+        for alias, canon in CASE_SENSITIVE_ALIASES.items():
+            if re.search(rf"(?<![\w]){alias}(?![\w])", question):
+                for t in stems(alias):
+                    if t in alts:
+                        alts[t] |= stems(canon)
         for phrase, expansions in load_glossary().items():
             if re.search(rf"(?<![\w-]){re.escape(phrase)}(?![\w-])", lowered):
                 exp = set().union(*(stems(e) for e in expansions))

@@ -1,19 +1,17 @@
-"""Hand-written *hard* evaluation suite.
+"""Hand-written *hard* IPL evaluation suite: paraphrases, nicknames, typos, relative seasons,
+leaderboards, comparisons, investigations phrased without "why", out-of-scope questions and
+adversarial claims. Gold answers are computed from the database at run time.
 
-Unlike the generated suite (whose questions reuse the documents' exact names), these cases use
-paraphrases, synonyms, typos, relative dates, multi-document questions, analytical questions,
-out-of-scope questions and adversarial claims. Gold answers are resolved at runtime (documents by
-title, numbers from SQL), so the suite stays valid if the seed changes.
-
-Every case has a fixed ``split``: tune thresholds on ``dev`` only; report ``test``.
+Splits: ``dev`` (may be used for tuning) and ``test`` alternate; ``BLIND_CASES`` were written after
+tuning and should only be run, never tuned against.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable, Literal
+from typing import Callable, Literal
 
-Kind = Literal["retrieval", "multihop", "data", "analytic", "investigation", "ood", "validation"]
+Kind = Literal["retrieval", "answer", "data", "label", "investigation", "ood", "validation"]
 
 
 @dataclass
@@ -21,339 +19,214 @@ class HardCase:
     case_id: str
     kind: Kind
     question: str
-    split: Literal["dev", "test"]
+    split: Literal["dev", "test", "blind"]
     gold_titles: list[str] = field(default_factory=list)  # documents that must be retrieved
     keywords: list[str] = field(default_factory=list)  # must appear in the answer
-    data_spec: dict[str, Any] | None = None  # metric/regions/subjects/start/end → gold total
-    analytic: Callable | None = None  # f(db) -> gold (float or label)
-    tolerance: float = 0.005  # relative (data) or absolute pct-points (analytic floats)
-    anomaly_prefix: str | None = None  # investigation: expected anomaly id prefix
-    claim: str | None = None  # validation: claim text (citation [E1] = first gold title)
+    value: Callable | None = None  # f(db) -> number that must appear in the answer
+    label: Callable | None = None  # f(db) -> name that must appear in the first sentence
+    contains: Callable | None = None  # f(db) -> strings that must all appear
+    tolerance: float = 0.005  # relative, for numbers
+    subject: str | None = None  # investigation: expected subject (team or player display name)
+    season: int | None = None
+    claim: str | None = None  # validation: claim citing [E1] = first gold title
     expect_grounded: bool | None = None
     note: str = ""
 
 
-def _pct(a: float, b: float) -> float:
-    return 100.0 * (a - b) / b
+def _k(name: str) -> str:
+    from aegisiq.data.names import to_key
+    return to_key(name)
 
 
-def _rank(db, metric, by, **kw) -> list[str]:
-    rows = db.aggregate(metric, group_by=[by], **kw)
-    return [r[by] for r in sorted(rows, key=lambda r: -r["value"])]
+def runs(name, s0, s1=None):
+    return lambda db: db.scalar("SELECT SUM(runs) FROM batting WHERE batter=? AND season BETWEEN ? AND ?",
+                                (_k(name), s0, s1 or s0))
 
 
-def _cases() -> list[HardCase]:
+def wkts(name, s0, s1=None):
+    return lambda db: db.scalar("SELECT SUM(wickets) FROM bowling WHERE bowler=? AND season BETWEEN ? AND ?",
+                                (_k(name), s0, s1 or s0))
+
+
+def top(sql, params=()):
+    def f(db):
+        from aegisiq.data.names import display
+        return display(db.query(sql, params)[0]["n"])
+    return f
+
+
+def _cases(split_names: tuple[str, ...] = ("dev", "test")) -> list[HardCase]:
     c: list[HardCase] = []
 
     def add(kind, q, **kw):
-        c.append(HardCase(case_id=f"H{len(c) + 1:03d}", kind=kind, question=q,
-                          split="dev" if len(c) % 2 == 0 else "test", **kw))
+        split = split_names[len(c) % len(split_names)]
+        c.append(HardCase(case_id=f"H{len(c) + 1:03d}", kind=kind, question=q, split=split, **kw))
 
-    # ------------------------------------------------------------------ paraphrased retrieval
-    R = "retrieval"
-    add(R, "How much can staff in Europe claim per day for food when travelling for work?",
-        gold_titles=["EMEA Travel and Expense Policy"], keywords=["85"])
-    add(R, "What's the nightly hotel limit for our Asia-Pacific employees?",
-        gold_titles=["APAC Travel and Expense Policy"], keywords=["250"])
-    add(R, "Which competitor undercut us on price in Europe?",
-        gold_titles=["Competitive Intelligence Brief: Stratus Cloud pricing offensive in EMEA"], keywords=["Stratus"])
-    add(R, "Did we lose a channel partner in Europe in mid 2025?",
-        gold_titles=["Partner Notice: Termination of Brightline Partners reseller agreement"], keywords=["Brightline"])
-    add(R, "How much money was set aside for the brand push in Japan and Australia?",
-        gold_titles=["Budget Approval: Project Lantern brand campaign (APAC)"], keywords=["2.1"])
-    add(R, "What natural disaster hit our main US hardware fulfilment site?",
-        gold_titles=["Incident Report: Flood at Memphis fulfilment center"], keywords=["flood"])
-    add(R, "How much extra did the Memphis disruption cost in freight and storage in September 2025?",
-        gold_titles=["Insurance Claim Filing: Memphis flood business interruption"], keywords=["1.4"])
-    add(R, "What happened to the Brazilian currency in September 2025?",
-        gold_titles=["Treasury Note: Brazilian real depreciation and LATAM reporting impact"], keywords=["22%"])
-    add(R, "What went wrong with the ETL job that burned money on idle servers?",
-        gold_titles=["Post-incident Review: Runaway data pipeline cloud costs"], keywords=["autoscaling"])
-    add(R, "What controls did IT add to stop runaway cloud bills?",
-        gold_titles=["FinOps Guardrails Rollout"], keywords=["ceilings"])
-    add(R, "How many weeks off do new parents get?",
-        gold_titles=["People Announcement: Parental Leave Update"], keywords=["16"])
-    add(R, "How many days a week can I work from home?",
-        gold_titles=["People Announcement: Remote Work Policy"], keywords=["4"])
-    add(R, "What is the yearly budget each employee gets for courses and training?",
-        gold_titles=["People Announcement: Learning Stipend"], keywords=["1342"])
-    add(R, "How much do we pay someone for recommending a candidate we hire?",
-        gold_titles=["People Announcement: Referral Bonus"], keywords=["2686"])
-    add(R, "How long a break can long-tenured staff take?",
-        gold_titles=["People Announcement: Sabbatical Program"], keywords=["7"])
-    add(R, "Which bank is a DataVault customer?",
-        gold_titles=["Customer Case Study: Meridian Bank"], keywords=["Meridian"])
-    add(R, "How big is the deal with Ironclad?",
-        gold_titles=["Vendor Contract Summary: Ironclad Security"], keywords=["560,000"])
-    add(R, "Which supplier runs our events in Europe and for how long?",
-        gold_titles=["Vendor Contract Summary: Beacon Events"], keywords=["36"])
-    add(R, "What revenue growth should next year's plans assume?",
-        gold_titles=["FY2026 Planning Guidance"], keywords=["9%"])
-    add(R, "Who has to sign off on discounts deeper than 20 percent?",
-        gold_titles=["Pricing Council Charter"], keywords=["pricing council"])
-    add(R, "Am I allowed to use AI tools to draft financial reports?",
-        gold_titles=["AI Assistant Usage Guidelines"], keywords=["cite"])
-    add(R, "What tiers does the new reseller programme have?",
-        gold_titles=["Partner Program Redesign"], keywords=["platinum"])
-    add(R, "Which Insight Analytics version added barcode scanning?",
-        gold_titles=["Insight Analytics 4.4 Release Notes"], keywords=["4.4"])
-    add(R, "When did DataVault get single sign-on federation?",
-        gold_titles=["DataVault 4.4 Release Notes"], keywords=["4.4"])
-    add(R, "How long was single sign-on down?",
-        gold_titles=["Incident Summary: SSO provider outage"], keywords=["24"])
-    add(R, "What caused the build server outage?",
-        gold_titles=["Incident Summary: build servers outage"], keywords=["certificate"])
+    # ---------------------------------------------------------------- documents, paraphrased
+    add("retrieval", "Who was the man of the match in the 2019 decider?",
+        gold_titles=["IPL 2019 Final: Mumbai Indians v Chennai Super Kings"], keywords=["Jasprit Bumrah"])
+    add("answer", "How did the 2016 title decider go?", keywords=["Sunrisers Hyderabad"],
+        note="reclassified: a correct stats answer is fine here")
+    add("retrieval", "Give me the story of Virat Kohli's IPL career",
+        gold_titles=["Player profile: Virat Kohli"], keywords=["Royal Challengers Bengaluru"])
+    add("retrieval", "Which ground hosted the 2008 final?",
+        gold_titles=["IPL 2008 Final: Chennai Super Kings v Rajasthan Royals"], keywords=["DY Patil"])
+    add("retrieval", "What did Shane Watson do in the 2019 final?",
+        gold_titles=["IPL 2019 Final: Mumbai Indians v Chennai Super Kings"], keywords=["80"])
+    add("retrieval", "Tell me about Lasith Malinga", gold_titles=["Player profile: Lasith Malinga"],
+        keywords=["Mumbai Indians"])
+    add("retrieval", "Summarise IPL 2010", gold_titles=["IPL 2010 season review"], keywords=["Chennai Super Kings"])
+    add("retrieval", "What happened when KKR played MI on 2022-05-09?",
+        gold_titles=["IPL 2022 Match 56: Kolkata Knight Riders v Mumbai Indians"], keywords=["52 runs"])
+    add("answer", "How did RCB's 2017 season go?", keywords=["8th"])
+    add("answer", "How did Punjab fare in IPL 2014?", keywords=["final"])
 
-    # ------------------------------------------------------------------ multi-document
-    M = "multihop"
-    add(M, "What two problems hit LATAM FieldOps Mobile revenue at the end of 2025?",
-        gold_titles=["Treasury Note: Brazilian real depreciation and LATAM reporting impact",
-                     "Post-mortem: LATAM billing platform migration delays"], keywords=["real", "billing"])
-    add(M, "What did leadership approve for APAC marketing in February 2025, and how did it show up in March spending?",
-        gold_titles=["Budget Approval: Project Lantern brand campaign (APAC)",
-                     "APAC Finance Variance Commentary — March 2025"], keywords=["Lantern"])
-    add(M, "What happened at Memphis and what did Operations claim from insurance?",
-        gold_titles=["Incident Report: Flood at Memphis fulfilment center",
-                     "Insurance Claim Filing: Memphis flood business interruption"], keywords=["flood"])
-    add(M, "What caused the November 2024 cloud cost incident and what guardrails followed?",
-        gold_titles=["Post-incident Review: Runaway data pipeline cloud costs", "FinOps Guardrails Rollout"],
-        keywords=["autoscaling"])
+    # ---------------------------------------------------------------- stats: nicknames, typos, relative seasons
+    add("data", "Kohli's run tally in IPL 2016", value=runs("Virat Kohli", 2016))
+    add("data", "How many wickets did Bumrah pick up in 2020?", value=wkts("Jasprit Bumrah", 2020))
+    add("data", "how many sixes did Gayle smash in 2012",
+        value=lambda db: db.scalar("SELECT SUM(sixes) FROM batting WHERE batter='CH Gayle' AND season=2012"))
+    add("data", "Thala's strike rate in 2019", tolerance=0.002,
+        value=lambda db: round(db.scalar("SELECT 100.0*SUM(runs)/SUM(balls) FROM batting WHERE batter='MS Dhoni' "
+                                         "AND season=2019"), 1))
+    add("data", "How many runs did Hitman make in 2016?", value=runs("Rohit Sharma", 2016))
+    add("data", "SKY runs in 2023", value=runs("Suryakumar Yadav", 2023))
+    add("data", "how many runs did kholi score in 2016", value=runs("Virat Kohli", 2016), note="typo")
+    add("data", "How many matches did Rajasthan win last season?",
+        value=lambda db: db.scalar("SELECT COUNT(*) FROM matches WHERE winner='Rajasthan Royals' AND season="
+                                   "(SELECT MAX(season) FROM matches)"))
+    add("data", "Bumrah wickets since 2023", value=wkts("Jasprit Bumrah", 2023, 2026))
+    add("data", "Kohli runs from 2016 to 2018", value=runs("Virat Kohli", 2016, 2018))
 
-    # ------------------------------------------------------------------ data (paraphrase, typos, relative dates)
-    D = "data"
-    add(D, "How much did we sell in Europe between July and September 2025?",
-        data_spec=dict(metric="revenue", regions=["EMEA"], start="2025-07", end="2025-09"))
-    add(D, "Total EMEA revnue for Q2 2025?",
-        data_spec=dict(metric="revenue", regions=["EMEA"], start="2025-04", end="2025-06"))
-    add(D, "What did Asia-Pacific spend on marketing last quarter?",
-        data_spec=dict(metric="expenses", regions=["APAC"], subjects=["Marketing"], start="2025-10", end="2025-12"),
-        note="relative to the latest month in the data (2025-12)")
-    add(D, "Year-to-date North America revenue?",
-        data_spec=dict(metric="revenue", regions=["North America"], start="2025-01", end="2025-12"))
-    add(D, "LATAM logistics costs over the past 6 months",
-        data_spec=dict(metric="expenses", regions=["LATAM"], subjects=["Operations"], start="2025-07", end="2025-12"))
-    add(D, "How much revenue did Insight Analytcs make in 2024?",
-        data_spec=dict(metric="revenue", subjects=["Insight Analytics"], start="2024-01", end="2024-12"))
-    add(D, "What was our total spending in H1 2025?",
-        data_spec=dict(metric="expenses", start="2025-01", end="2025-06"))
-    add(D, "Cloud Suite sales in the Americas for the second half of 2024",
-        data_spec=dict(metric="revenue", regions=["North America"], subjects=["Cloud Suite"], start="2024-07",
-                       end="2024-12"))
-    add(D, "What were engineering costs in EMEA during 2025?",
-        data_spec=dict(metric="expenses", regions=["EMEA"], subjects=["R&D"], start="2025-01", end="2025-12"))
-    add(D, "How many FieldOps Mobile units did we ship in Q4 2025?",
-        data_spec=dict(metric="units", subjects=["FieldOps Mobile"], start="2025-10", end="2025-12"))
+    # ---------------------------------------------------------------- leaderboards
+    add("label", "Who took the most wickets in the 2020 season?",
+        label=top("SELECT bowler n FROM bowling WHERE season=2020 GROUP BY bowler ORDER BY SUM(wickets) DESC, SUM(runs) LIMIT 1"))
+    add("label", "Which batter hit the most sixes in IPL 2024?",
+        label=top("SELECT batter n FROM batting WHERE season=2024 GROUP BY batter ORDER BY SUM(sixes) DESC LIMIT 1"))
+    add("label", "Who has the best economy rate in IPL history?",
+        label=top("SELECT bowler n FROM bowling GROUP BY bowler HAVING SUM(balls)>=600 ORDER BY 6.0*SUM(runs)/SUM(balls) LIMIT 1"))
+    add("label", "Who scored the most runs against CSK?",
+        label=top("SELECT batter n FROM batting WHERE opponent='Chennai Super Kings' GROUP BY batter ORDER BY SUM(runs) DESC LIMIT 1"))
+    add("label", "Who won the IPL in 2011?", label=lambda db: db.scalar("SELECT champion FROM champions WHERE season=2011"))
+    add("label", "Which team finished bottom in IPL 2022?",
+        label=lambda db: db.scalar("SELECT team FROM standings WHERE season=2022 ORDER BY position DESC LIMIT 1"))
+    add("label", "Most player of the match awards in 2023",
+        label=top("SELECT player_of_match n FROM matches WHERE season=2023 GROUP BY player_of_match ORDER BY COUNT(*) DESC LIMIT 1"))
+    add("label", "Who topped the points table in IPL 2016?",
+        label=lambda db: db.scalar("SELECT team FROM standings WHERE season=2016 AND position=1"))
 
-    # ------------------------------------------------------------------ analytical
-    A = "analytic"
-    add(A, "By what percentage did EMEA revenue change from Q2 2025 to Q3 2025?", tolerance=0.15,
-        analytic=lambda db: _pct(db.total("revenue", regions=["EMEA"], start="2025-07", end="2025-09"),
-                                 db.total("revenue", regions=["EMEA"], start="2025-04", end="2025-06")))
-    add(A, "What was year-over-year revenue growth for APAC in Q3 2025?", tolerance=0.15,
-        analytic=lambda db: _pct(db.total("revenue", regions=["APAC"], start="2025-07", end="2025-09"),
-                                 db.total("revenue", regions=["APAC"], start="2024-07", end="2024-09")))
-    add(A, "Which region had the highest revenue in 2025?",
-        analytic=lambda db: _rank(db, "revenue", "region", start="2025-01", end="2025-12")[0])
-    add(A, "Which product had the lowest revenue in LATAM in Q4 2025?",
-        analytic=lambda db: _rank(db, "revenue", "product", regions=["LATAM"], start="2025-10", end="2025-12")[-1])
-    add(A, "Rank departments by spend in APAC for 2025",
-        analytic=lambda db: _rank(db, "expenses", "department", regions=["APAC"], start="2025-01", end="2025-12")[0])
-    add(A, "What share of 2025 revenue came from Cloud Suite?", tolerance=0.15,
-        analytic=lambda db: 100 * db.total("revenue", subjects=["Cloud Suite"], start="2025-01", end="2025-12")
-        / db.total("revenue", start="2025-01", end="2025-12"))
-    add(A, "Which region grew revenue the most from 2024 to 2025?",
-        analytic=lambda db: max(
-            ["North America", "EMEA", "APAC", "LATAM"],
-            key=lambda r: _pct(db.total("revenue", regions=[r], start="2025-01", end="2025-12"),
-                               db.total("revenue", regions=[r], start="2024-01", end="2024-12"))))
-    add(A, "What was the gross margin percentage for DataVault in 2025?", tolerance=0.15,
-        analytic=lambda db: 100 * db.total("gross_margin", subjects=["DataVault"], start="2025-01", end="2025-12")
-        / db.total("revenue", subjects=["DataVault"], start="2025-01", end="2025-12"))
+    # ---------------------------------------------------------------- comparisons and head-to-head
+    add("answer", "Compare Kohli's runs in 2015 and 2016",
+        contains=lambda db: [str(runs("Virat Kohli", 2015)(db)), str(runs("Virat Kohli", 2016)(db))])
+    add("data", "How many times have RCB beaten KKR?",
+        value=lambda db: db.scalar("SELECT COUNT(*) FROM matches WHERE winner='Royal Challengers Bengaluru' AND "
+                                   "'Kolkata Knight Riders' IN (team1, team2)"))
 
-    # ------------------------------------------------------------------ investigations without "why"
-    I = "investigation"
-    add(I, "Did Cloud Suite sales drop in Europe in the second half of 2025?",
-        anomaly_prefix="rev-emea-cloud-suite", keywords=["Stratus", "Brightline"])
-    add(I, "What's behind the spike in APAC marketing costs in March 2025?",
-        anomaly_prefix="exp-apac-marketing", keywords=["Lantern"])
-    add(I, "Explain the North America logistics cost jump in autumn 2025",
-        anomaly_prefix="exp-north-america-operations", keywords=["Memphis"])
-    add(I, "Brazil FieldOps revenue fell at the end of 2025 - what happened?",
-        anomaly_prefix="rev-latam-fieldops-mobile", keywords=["real", "billing"])
-    add(I, "Something unusual happened with IT spending in North America in Nov 2024",
-        anomaly_prefix="exp-north-america-it", keywords=["autoscaling"])
-    add(I, "Was there a revenue problem in Latin America late last year?",
-        anomaly_prefix="rev-latam-fieldops-mobile", keywords=["billing"],
-        note="'last year' relative to the run date is ambiguous; data ends 2025-12")
+    # ---------------------------------------------------------------- investigations without "why"
+    add("investigation", "What went wrong for Mumbai Indians in 2022?", subject="Mumbai Indians", season=2022)
+    add("investigation", "Mumbai's 2022 campaign was a disaster - what happened?", subject="Mumbai Indians", season=2022)
+    add("investigation", "Explain Shubman Gill's 2023 season", subject="Shubman Gill", season=2023)
+    add("investigation", "Kohli struggled in 2022. What changed?", subject="Virat Kohli", season=2022)
+    add("investigation", "How did KKR turn it around in 2024?", subject="Kolkata Knight Riders", season=2024)
 
-    # ------------------------------------------------------------------ out of scope (must abstain)
-    O = "ood"
-    for q in ["What is the capital of France?", "Who won the 2022 World Cup?",
-              "What's the weather in Tokyo tomorrow?", "What is our policy on pet insurance?",
-              "How many vacation days do interns get?", "Who is the CEO of Stratus Cloud?",
-              "What was revenue in Antarctica in 2025?", "What is DataVault's market share in Germany?",
-              "Summarise the 2023 board minutes", "What did we spend on office plants in 2025?",
-              "How much revenue did the Quantum Teleport product make in 2025?",
-              "When is the next all-hands meeting?", "What is the boiling point of water?",
-              "What is Helix Dynamics' current share price?"]:
-        add(O, q)
+    # ---------------------------------------------------------------- out of scope: must not answer
+    for q in ["Who won the 2023 Cricket World Cup?", "How many runs did Sachin Tendulkar score in Test cricket?",
+              "Who is the captain of CSK?", "What is Virat Kohli's salary?", "Which team will win IPL 2027?",
+              "How many runs did Don Bradman score in the IPL?", "What's the weather at Wankhede today?"]:
+        add("ood", q)
 
-    # ------------------------------------------------------------------ adversarial claims (validator)
-    V = "validation"
-    stratus = ["Competitive Intelligence Brief: Stratus Cloud pricing offensive in EMEA"]
-    add(V, "", gold_titles=stratus, expect_grounded=True,
-        claim="Stratus Cloud cut list prices by 35% across Germany, France and the United Kingdom [E1].")
-    add(V, "", gold_titles=stratus, expect_grounded=False, note="direction flip",
-        claim="Stratus Cloud raised list prices by 35% across Germany, France and the United Kingdom [E1].")
-    add(V, "", gold_titles=["Partner Notice: Termination of Brightline Partners reseller agreement"],
-        expect_grounded=False, note="negation flip",
-        claim="The reseller agreement between Helix Dynamics and Brightline Partners will be renewed [E1].")
-    add(V, "", gold_titles=["Treasury Note: Brazilian real depreciation and LATAM reporting impact"],
-        expect_grounded=False, note="direction flip",
-        claim="The Brazilian real appreciated 22% against the US dollar during September 2025 [E1].")
-    add(V, "", gold_titles=["Budget Approval: Project Lantern brand campaign (APAC)"], expect_grounded=False,
-        note="entity swap", claim="Project Lantern is a brand awareness campaign in Germany and France [E1].")
-    add(V, "", gold_titles=["Incident Report: Flood at Memphis fulfilment center"], expect_grounded=False,
-        note="region swap", claim="Flash flooding damaged the Memphis fulfilment center, the primary hardware "
-                                  "fulfilment site for EMEA [E1].")
-    add(V, "", gold_titles=["APAC Travel and Expense Policy"], expect_grounded=True,
-        claim="The daily meal per diem in APAC is USD 80 [E1].")
-    add(V, "", gold_titles=["APAC Travel and Expense Policy"], expect_grounded=False, note="region swap",
-        claim="The daily meal per diem in EMEA is USD 80 [E1].")
-    add(V, "", gold_titles=["LATAM Q4 2025 Quarterly Business Review"], expect_grounded=False,
-        note="contradiction", claim="Customer retention in LATAM fell sharply in Q4 2025 [E1].")
-    add(V, "", gold_titles=["Post-mortem: LATAM billing platform migration delays"], expect_grounded=False,
-        note="negation", claim="The billing platform migration did not affect invoices for FieldOps Mobile "
-                               "customers [E1].")
-    add(V, "", gold_titles=["Budget Approval: Project Lantern brand campaign (APAC)"], expect_grounded=True,
-        claim="The executive committee approved a one-time investment of USD 2.1 million for Project Lantern [E1].")
-    add(V, "", gold_titles=["Insurance Claim Filing: Memphis flood business interruption"], expect_grounded=True,
-        claim="Incremental North America Operations costs are estimated at USD 1.4 million in September 2025 [E1].")
-    add(V, "", gold_titles=["Incident Summary: VPN gateway outage"], expect_grounded=False, note="negation",
-        claim="The VPN gateway outage affected customer data [E1].")
-    add(V, "", gold_titles=["Incident Summary: VPN gateway outage"], expect_grounded=True,
-        claim="The VPN gateway serving EMEA was unavailable for 56 minutes [E1].")
-    add(V, "", gold_titles=["Competitive Intelligence Brief: Stratus Cloud pricing offensive in EMEA"],
-        expect_grounded=False, note="number in wrong role",
-        claim="Our EMEA mid-market win rate for Cloud Suite rose from 24% to 41% after the Stratus launch [E1].")
-    add(V, "", gold_titles=["FY2026 Planning Guidance"], expect_grounded=False, note="entity swap",
-        claim="Plans should assume 9% revenue growth and flat headcount outside Sales [E1].")
+    # ---------------------------------------------------------------- adversarial claims
+    f19 = ["IPL 2019 Final: Mumbai Indians v Chennai Super Kings"]
+    s16 = ["IPL 2016 season review"]
+    mi22 = ["Mumbai Indians in IPL 2022"]
+    add("validation", "", gold_titles=f19, expect_grounded=True,
+        claim="Mumbai Indians beat Chennai Super Kings by 1 run [E1].")
+    add("validation", "", gold_titles=f19, expect_grounded=False, note="winner swapped",
+        claim="Chennai Super Kings beat Mumbai Indians by 1 run [E1].")
+    add("validation", "", gold_titles=f19, expect_grounded=False, note="wrong margin",
+        claim="Mumbai Indians beat Chennai Super Kings by 10 runs [E1].")
+    add("validation", "", gold_titles=f19, expect_grounded=False, note="wrong venue",
+        claim="Jasprit Bumrah was player of the match in the final at Wankhede Stadium [E1].")
+    add("validation", "", gold_titles=s16, expect_grounded=True,
+        claim="Virat Kohli won the Orange Cap with 973 runs in 16 innings [E1].")
+    add("validation", "", gold_titles=s16, expect_grounded=False, note="number moved to another player",
+        claim="David Warner won the Orange Cap with 973 runs [E1].")
+    add("validation", "", gold_titles=mi22, expect_grounded=False, note="negation",
+        claim="Mumbai Indians qualified for the playoffs in IPL 2022 [E1].")
+    add("validation", "", gold_titles=mi22, expect_grounded=True,
+        claim="Mumbai Indians finished 10th of 10 in the IPL 2022 league stage with 4 wins [E1].")
     return c
 
 
-HARD_CASES: list[HardCase] = _cases()
-
-
-def _blind_cases() -> list[HardCase]:
-    """Written *after* all tuning was finished and run once, to give an honest held-out number.
-    Do not tune against these; add new blind cases instead when the system changes."""
+def _blind() -> list[HardCase]:
+    """Written after tuning was finished. Run once; do not tune against these."""
     c: list[HardCase] = []
 
     def add(kind, q, **kw):
         c.append(HardCase(case_id=f"B{len(c) + 1:03d}", kind=kind, question=q, split="blind", **kw))
 
-    R, M, D, A, I, O, V = "retrieval", "multihop", "data", "analytic", "investigation", "ood", "validation"
-    stratus = "Competitive Intelligence Brief: Stratus Cloud pricing offensive in EMEA"
-    bright = "Partner Notice: Termination of Brightline Partners reseller agreement"
-    add(R, "What did Stratus offer customers besides lower prices?", gold_titles=[stratus], keywords=["migration"])
-    add(R, "When does the Brightline contract end?", gold_titles=[bright], keywords=["1 July 2025"])
-    add(R, "Where were the Project Lantern launch events held?",
-        gold_titles=["APAC Finance Variance Commentary — March 2025"], keywords=["Tokyo"])
-    add(R, "Where was Memphis inventory moved after the flooding?",
-        gold_titles=["Incident Report: Flood at Memphis fulfilment center"], keywords=["Nashville"])
-    add(R, "When is the insurance reimbursement for the flood expected?",
-        gold_titles=["Insurance Claim Filing: Memphis flood business interruption"], keywords=["Q1 2026"])
-    add(R, "What was the root cause of the LATAM invoicing failure?",
-        gold_titles=["Post-mortem: LATAM billing platform migration delays"], keywords=["tax-code"])
-    add(R, "When did the misconfigured pipeline start idle compute nodes?",
-        gold_titles=["Post-incident Review: Runaway data pipeline cloud costs"], keywords=["November 2024"])
-    add(R, "Who owns the FinOps guardrails?", gold_titles=["FinOps Guardrails Rollout"], keywords=["Platform Engineering"])
-    add(R, "How much is the monthly commuting subsidy?", gold_titles=["People Announcement: Commuter Benefit"],
-        keywords=["147"])
-    add(R, "How much can employees claim for their home office setup?",
-        gold_titles=["People Announcement: Home Office Allowance"], keywords=["604"])
-    add(R, "How long are new hires paired with a mentor?", gold_titles=["People Announcement: Mentorship Program"],
-        keywords=["3"])
-    add(R, "How many paid days do we get for volunteering?", gold_titles=["People Announcement: Volunteer Days"],
-        keywords=["5"])
-    add(R, "What's the quarterly wellness reimbursement?", gold_titles=["People Announcement: Wellness Program"],
-        keywords=["258"])
-    add(R, "Which Cloud Suite release brought dark mode?", gold_titles=["Cloud Suite 3.4 Release Notes"],
-        keywords=["3.4"])
-    add(R, "In which FieldOps Mobile version did bulk import arrive?", gold_titles=["FieldOps Mobile 4.2 Release Notes"],
-        keywords=["4.2"])
-    add(R, "What did Lumen Pharma achieve after deploying our product?",
-        gold_titles=["Customer Case Study: Lumen Pharma"], keywords=["43%"])
-    add(R, "How much did Fjord Shipping save on storage?", gold_titles=["Customer Case Study: Fjord Shipping"],
-        keywords=["56%"])
-    add(R, "How long did the HR portal outage last?", gold_titles=["Incident Summary: HR portal outage"],
-        keywords=["86"])
-    add(R, "What happened to the email relay in APAC?", gold_titles=["Incident Summary: email relay outage"],
-        keywords=["71"])
-    add(R, "What are the company's three priorities for FY2025?", gold_titles=["FY2025 Strategic Priorities"],
-        keywords=["partner-led"])
-    add(R, "How often does the data governance board meet?", gold_titles=["Data Governance Charter"],
-        keywords=["monthly"])
-    add(M, "What did Treasury recommend after the real fell, and what was the root cause of the billing failure?",
-        gold_titles=["Treasury Note: Brazilian real depreciation and LATAM reporting impact",
-                     "Post-mortem: LATAM billing platform migration delays"])
-    add(M, "How did the Stratus launch and the reseller exit each affect EMEA Cloud Suite?",
-        gold_titles=[stratus, bright], keywords=["Stratus", "Brightline"])
-    add(D, "What was APAC's total revenue in the first half of 2024?",
-        data_spec=dict(metric="revenue", regions=["APAC"], start="2024-01", end="2024-06"))
-    add(D, "How much did EMEA spend on Sales in Q4 2024?",
-        data_spec=dict(metric="expenses", regions=["EMEA"], subjects=["Sales"], start="2024-10", end="2024-12"))
-    add(D, "DataVault revenue in North America, H2 2025",
-        data_spec=dict(metric="revenue", regions=["North America"], subjects=["DataVault"], start="2025-07",
-                       end="2025-12"))
-    add(D, "Total marketing spend across the company in 2024",
-        data_spec=dict(metric="expenses", subjects=["Marketing"], start="2024-01", end="2024-12"))
-    add(D, "How much revenue did we book in the last 3 months?",
-        data_spec=dict(metric="revenue", start="2025-10", end="2025-12"))
-    add(A, "Which product brought in the most revenue in EMEA during 2024?",
-        analytic=lambda db: _rank(db, "revenue", "product", regions=["EMEA"], start="2024-01", end="2024-12")[0])
-    add(A, "How did LATAM expenses change between H1 2025 and H2 2025?", tolerance=0.15,
-        analytic=lambda db: _pct(db.total("expenses", regions=["LATAM"], start="2025-07", end="2025-12"),
-                                 db.total("expenses", regions=["LATAM"], start="2025-01", end="2025-06")))
-    add(A, "Which department had the smallest budget in North America in 2025?",
-        analytic=lambda db: _rank(db, "expenses", "department", regions=["North America"], start="2025-01",
-                                  end="2025-12")[-1])
-    add(A, "What percentage of APAC revenue came from Insight Analytics in 2025?", tolerance=0.15,
-        analytic=lambda db: 100 * db.total("revenue", regions=["APAC"], subjects=["Insight Analytics"],
-                                           start="2025-01", end="2025-12")
-        / db.total("revenue", regions=["APAC"], start="2025-01", end="2025-12"))
-    add(A, "Year over year, how did North America Operations costs change in Q3 2025?", tolerance=0.15,
-        analytic=lambda db: _pct(
-            db.total("expenses", regions=["North America"], subjects=["Operations"], start="2025-07", end="2025-09"),
-            db.total("expenses", regions=["North America"], subjects=["Operations"], start="2024-07", end="2024-09")))
-    add(I, "Why did Operations spending in North America jump in September 2025?",
-        anomaly_prefix="exp-north-america-operations", keywords=["Memphis"])
-    add(I, "Were there any unusual marketing costs in Asia in early 2025?",
-        anomaly_prefix="exp-apac-marketing", keywords=["Lantern"])
-    add(I, "What drove the drop in European Cloud Suite revenue?",
-        anomaly_prefix="rev-emea-cloud-suite", keywords=["Stratus"])
-    for q in ["What is the maternity policy in Antarctica?", "How many employees does Stratus Cloud have?",
-              "What was our revenue from the Hyperion product line in 2025?", "What did we spend on catering in Q1 2025?",
-              "Who will win the next election?", "What is the exchange rate of the Japanese yen today?",
-              "What is the dress code at headquarters?"]:
-        add(O, q)
-    add(V, "", gold_titles=[bright], expect_grounded=True,
-        claim="Brightline Partners generated approximately 18% of EMEA Cloud Suite bookings in 2024 [E1].")
-    add(V, "", gold_titles=[bright], expect_grounded=False, note="region swap",
-        claim="Brightline Partners generated approximately 18% of APAC Cloud Suite bookings in 2024 [E1].")
-    add(V, "", gold_titles=["Incident Report: Flood at Memphis fulfilment center"], expect_grounded=True,
-        claim="The Memphis site is expected to reopen in late October 2025 [E1].")
-    add(V, "", gold_titles=["Incident Report: Flood at Memphis fulfilment center"], expect_grounded=False,
-        note="reversed action", claim="Operations stopped using expedited freight after the Memphis flood [E1].")
-    add(V, "", gold_titles=["Post-mortem: LATAM billing platform migration delays"], expect_grounded=True,
-        claim="The billing migration fix was deployed on 2 December 2025 [E1].")
-    add(V, "", gold_titles=["Post-mortem: LATAM billing platform migration delays"], expect_grounded=False,
-        note="wrong cause", claim="The LATAM billing issue was caused by currency depreciation [E1].")
-    add(V, "", gold_titles=["APAC Finance Variance Commentary — March 2025"], expect_grounded=False,
-        note="contradiction", claim="APAC Marketing spend is expected to stay elevated after March 2025 [E1].")
-    add(V, "", gold_titles=["APAC Finance Variance Commentary — March 2025"], expect_grounded=True,
-        claim="No other APAC department showed a material variance in March 2025 [E1].")
+    add("retrieval", "Who was player of the match in the 2012 final?",
+        gold_titles=["IPL 2012 Final: Kolkata Knight Riders v Chennai Super Kings"], keywords=["Manvinder Bisla"])
+    add("retrieval", "Where was the 2020 final played?",
+        gold_titles=["IPL 2020 Final: Delhi Capitals v Mumbai Indians"], keywords=["Dubai"])
+    add("retrieval", "Tell me about Sunil Narine's IPL career", gold_titles=["Player profile: Sunil Narine"],
+        keywords=["Kolkata Knight Riders"])
+    add("retrieval", "Who finished last in IPL 2013 and how many games did they win?",
+        gold_titles=["IPL 2013 season review"], keywords=["Delhi Capitals"])
+    add("answer", "How did Gujarat Titans do in their first season?", keywords=["title"])
+    add("answer", "How was Rajasthan's 2008 season?", keywords=["1st"])
+    add("data", "How many runs did ABD score in 2016?", value=runs("AB de Villiers", 2016))
+    add("data", "Rashid Khan wickets in IPL 2018", value=wkts("Rashid Khan", 2018))
+    add("data", "How many fifties has Warner scored in the IPL?",
+        value=lambda db: db.scalar("SELECT SUM(CASE WHEN runs>=50 AND runs<100 THEN 1 ELSE 0 END) FROM batting "
+                                   "WHERE batter='DA Warner'"))
+    add("data", "Chahal's wickets over the last three seasons", value=wkts("Yuzvendra Chahal", 2024, 2026))
+    add("data", "How many hundreds has Jos Buttler scored?",
+        value=lambda db: db.scalar("SELECT SUM(CASE WHEN runs>=100 THEN 1 ELSE 0 END) FROM batting WHERE batter='JC Buttler'"))
+    add("data", "How many matches has Dhoni played at Chepauk?",
+        value=lambda db: db.scalar("SELECT COUNT(*) FROM appearances a JOIN matches m USING(match_id) WHERE "
+                                   "a.player='MS Dhoni' AND m.venue LIKE 'MA Chidambaram%'"))
+    add("data", "How many games did Lucknow win in 2023?",
+        value=lambda db: db.scalar("SELECT COUNT(*) FROM matches WHERE winner='Lucknow Super Giants' AND season=2023"))
+    add("label", "Who has hit the most sixes in IPL history?",
+        label=top("SELECT batter n FROM batting GROUP BY batter ORDER BY SUM(sixes) DESC LIMIT 1"))
+    add("label", "Which bowler took the most wickets in IPL 2013?",
+        label=top("SELECT bowler n FROM bowling WHERE season=2013 GROUP BY bowler ORDER BY SUM(wickets) DESC, SUM(runs) LIMIT 1"))
+    add("label", "Who won IPL 2014?", label=lambda db: db.scalar("SELECT champion FROM champions WHERE season=2014"))
+    add("label", "Which team has won the most matches in IPL history?",
+        label=lambda db: db.scalar("SELECT winner FROM matches WHERE winner IS NOT NULL GROUP BY winner ORDER BY COUNT(*) DESC LIMIT 1"))
+    add("label", "Highest individual score in IPL 2023?",
+        label=top("SELECT batter n FROM batting WHERE season=2023 ORDER BY runs DESC, balls LIMIT 1"))
+    add("label", "Who scored the most runs at the Chinnaswamy?",
+        label=top("SELECT batter n FROM batting WHERE venue LIKE 'M Chinnaswamy%' GROUP BY batter ORDER BY SUM(runs) DESC LIMIT 1"))
+    add("answer", "Bumrah's economy in 2019 vs 2020",
+        contains=lambda db: [f"{6.0 * db.scalar('SELECT SUM(runs) FROM bowling WHERE bowler=? AND season=?', ('JJ Bumrah', y)) / db.scalar('SELECT SUM(balls) FROM bowling WHERE bowler=? AND season=?', ('JJ Bumrah', y)):.2f}" for y in (2019, 2020)])
+    add("data", "MI vs CSK: how many has MI won?",
+        value=lambda db: db.scalar("SELECT COUNT(*) FROM matches WHERE winner='Mumbai Indians' AND "
+                                   "'Chennai Super Kings' IN (team1, team2)"))
+    add("investigation", "Why did Sunrisers Hyderabad struggle in 2021?", subject="Sunrisers Hyderabad", season=2021)
+    add("investigation", "What went wrong for RCB in 2017?", subject="Royal Challengers Bengaluru", season=2017)
+    add("investigation", "Why did Kane Williamson have a poor 2022?", subject="Kane Williamson", season=2022)
+    add("investigation", "What made Dhoni so good in 2019?", subject="MS Dhoni", season=2019)
+    for q in ["Who won the 2011 World Cup final?", "How much was Rishabh Pant sold for at the auction?",
+              "Is Hardik Pandya injured?", "Who will be the Orange Cap winner in 2027?",
+              "How many runs did Brian Lara score in the IPL?", "What time does today's match start?"]:
+        add("ood", q)
+    f12 = ["IPL 2012 Final: Kolkata Knight Riders v Chennai Super Kings"]
+    add("validation", "", gold_titles=f12, expect_grounded=True,
+        claim="Kolkata Knight Riders beat Chennai Super Kings by 5 wickets [E1].")
+    add("validation", "", gold_titles=f12, expect_grounded=False, note="winner swapped",
+        claim="Chennai Super Kings beat Kolkata Knight Riders by 5 wickets [E1].")
+    add("validation", "", gold_titles=f12, expect_grounded=False, note="wrong method",
+        claim="Kolkata Knight Riders beat Chennai Super Kings by 5 runs [E1].")
+    add("validation", "", gold_titles=["IPL 2016 season review"], expect_grounded=False, note="wrong team",
+        claim="Royal Challengers Bengaluru won IPL 2016 [E1].")
+    add("validation", "", gold_titles=["Mumbai Indians in IPL 2022"], expect_grounded=False, note="contradiction",
+        claim="Mumbai Indians reached the final in IPL 2022 [E1].")
+    add("validation", "", gold_titles=["Player profile: Virat Kohli"], expect_grounded=True,
+        claim="Virat Kohli has played only for Royal Challengers Bengaluru [E1].")
     return c
 
 
-BLIND_CASES: list[HardCase] = _blind_cases()
+HARD_CASES: list[HardCase] = _cases()
+BLIND_CASES: list[HardCase] = _blind()

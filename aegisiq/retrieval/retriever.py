@@ -76,11 +76,12 @@ class BM25:
 
 @dataclass
 class SearchFilters:
-    regions: list[str] = field(default_factory=list)
-    products: list[str] = field(default_factory=list)
-    departments: list[str] = field(default_factory=list)
-    date_from: str | None = None  # ISO date
-    date_to: str | None = None
+    teams: list[str] = field(default_factory=list)
+    players: list[str] = field(default_factory=list)  # display names
+    venues: list[str] = field(default_factory=list)
+    season_from: int | None = None
+    season_to: int | None = None
+    doc_types: list[str] = field(default_factory=list)  # soft preference, e.g. ["match_report"]
 
 
 @dataclass
@@ -199,21 +200,23 @@ class HybridRetriever:
                 fused[cid] = fused.get(cid, 0.0) + 1.0 / (self.RRF_K + r + 1)
 
         best = 2.0 / (self.RRF_K + 1)
-        results = []
+        results, priors = [], {}
         for cid, s in fused.items():
             chunk = by_id[cid]
-            prior = self._prior(chunk, filters) if filters else 1.0
-            results.append(ScoredChunk(chunk, min(s / best, 1.0) * prior, dense_rank.get(cid), sparse_rank.get(cid)))
+            priors[cid] = self._prior(chunk, filters) if filters else 1.0
+            results.append(ScoredChunk(chunk, min(s / best, 1.0) * priors[cid], dense_rank.get(cid), sparse_rank.get(cid)))
         results.sort(key=lambda x: -x.score)
 
-        # stage 2: rerank the head of the list
+        # stage 2: rerank the head of the list; metadata priors still apply to the final score
         if self.reranker and results:
             head = results[: self.settings.rerank_pool]
             rs = self.reranker.score(query, [r.chunk for r in head])
-            top_first = max(r.score for r in head) or 1.0
+            top_first = max(r.score / priors[r.chunk.chunk_id] for r in head) or 1.0
+            w = self.settings.rerank_weight
             for r, x in zip(head, rs):
+                p = priors[r.chunk.chunk_id]
                 r.rerank_score = round(x, 4)
-                r.score = (1 - self.settings.rerank_weight) * (r.score / top_first) + self.settings.rerank_weight * x
+                r.score = ((1 - w) * (r.score / p / top_first) + w * x) * p
             head.sort(key=lambda x: -x.score)
             results = head + results[self.settings.rerank_pool:]
 
@@ -231,20 +234,25 @@ class HybridRetriever:
 
     @staticmethod
     def _prior(chunk: Chunk, f: SearchFilters) -> float:
+        """Soft metadata priors: boost chunks about the asked teams/players/venue/season, damp others."""
         m = chunk.metadata
         w = 1.0
-        for wanted, key in ((f.regions, "region"), (f.products, "product"), (f.departments, "department")):
+        for wanted, key in ((f.teams, "teams"), (f.players, "players")):
             if not wanted:
                 continue
-            value = m.get(key)
-            if value in wanted:
-                w *= 1.25
-            elif value:
-                w *= 0.7
-        d = m.get("date")
-        if d and (f.date_from or f.date_to):
-            inside = (not f.date_from or d >= f.date_from) and (not f.date_to or d <= f.date_to)
-            w *= 1.2 if inside else 0.75
+            have = set(m.get(key) or [])
+            if have & set(wanted):
+                w *= 1.3 if len(set(wanted) & have) == 1 else 1.5
+            elif have:
+                w *= 0.75
+        if f.venues:
+            w *= 1.2 if m.get("venue") in f.venues else 0.9
+        season = m.get("season")
+        if f.season_from and season:
+            inside = f.season_from <= int(season) <= (f.season_to or f.season_from)
+            w *= 1.3 if inside else 0.6
+        if f.doc_types:
+            w *= 1.8 if m.get("doc_type") in f.doc_types else 0.8
         return w
 
     def vocabulary(self) -> set[str]:

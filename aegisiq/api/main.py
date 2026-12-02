@@ -33,8 +33,9 @@ settings = get_settings()
 app = FastAPI(
     title="AegisIQ",
     version=__version__,
-    description="Evidence-grounded enterprise intelligence: document RAG + structured-data analysis + "
-                "automated anomaly investigation, with every claim validated against cited evidence.",
+    description="Evidence-grounded IPL cricket intelligence: ask questions in plain English and get answers "
+                "computed from ball-by-ball data and match reports, with every claim checked against its source. "
+                "Data: Cricsheet (cricsheet.org), ODC Attribution License.",
 )
 app.add_middleware(CORSMiddleware, allow_origins=[o.strip() for o in settings.cors_origins.split(",")],
                    allow_methods=["*"], allow_headers=["*"])
@@ -46,6 +47,12 @@ app.state.query_log = QueryLog(settings.data_dir / "logs" / "queries.jsonl" if s
 app.state.jobs = {}
 if not app.state.keys.enabled:
     log.warning("AEGIS_API_KEYS not set: running in DEVELOPMENT mode without authentication")
+
+
+@app.on_event("startup")
+def warm_up() -> None:
+    """Build the knowledge base / index in the background so the first visitor doesn't wait."""
+    threading.Thread(target=get_service, daemon=True).start()
 
 
 class SqlRequest(BaseModel):
@@ -139,21 +146,11 @@ def document(doc_id: str, who: Identity = Depends(require("viewer")), svc: Aegis
     return doc
 
 
-@app.get("/metrics/{metric}")
-def metric(
-    metric: str,
-    region: list[str] = Query(default=[]),
-    subject: list[str] = Query(default=[]),
-    start: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}$"),
-    end: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}$"),
-    group_by: list[str] = Query(default=[]),
-    _: Identity = Depends(require("analyst")),
-    svc: AegisIQ = Depends(get_service),
-) -> dict:
-    try:
-        return svc.tools.query_metric(metric, region, subject, start, end, group_by)
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from exc
+@app.get("/ipl-stats")
+def ipl_stats(q: str = Query(min_length=3, max_length=300), _: Identity = Depends(require("viewer")),
+              svc: AegisIQ = Depends(get_service)) -> dict:
+    """Quick stats lookup without the full workflow, e.g. ?q=Kohli runs in 2016"""
+    return svc.tools.stats(q)
 
 
 @app.post("/sql")
@@ -172,8 +169,8 @@ def ingest(_: Identity = Depends(require("admin")), svc: AegisIQ = Depends(get_s
     return {**status, "index": svc.retriever.last_index_stats}
 
 
-@app.get("/stats")
-def stats(_: Identity = Depends(require("analyst"))) -> dict:
+@app.get("/usage")
+def usage(_: Identity = Depends(require("analyst"))) -> dict:
     return app.state.query_log.stats()
 
 

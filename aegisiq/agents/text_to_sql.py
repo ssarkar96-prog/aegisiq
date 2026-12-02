@@ -11,11 +11,18 @@ import re
 from aegisiq.data.database import Database
 
 SCHEMA_HINT = (
-    "SQLite tables:\n"
-    "  revenue(month TEXT 'YYYY-MM', region TEXT, product TEXT, revenue REAL, units INTEGER, cogs REAL)\n"
-    "  expenses(month TEXT 'YYYY-MM', region TEXT, department TEXT, amount REAL)\n"
-    "Regions: North America, EMEA, APAC, LATAM. Products: Cloud Suite, DataVault, FieldOps Mobile, "
-    "Insight Analytics. Departments: Marketing, Operations, IT, Sales, R&D.\n"
+    "SQLite tables (IPL, super overs excluded):\n"
+    "  matches(match_id, season, date, venue, city, team1, team2, toss_winner, toss_decision, winner, result,\n"
+    "          win_by_runs, win_by_wickets, method, super_over, player_of_match, stage, match_number)\n"
+    "  batting(match_id, season, innings, team, opponent, venue, batter, position, runs, balls, fours, sixes, out)\n"
+    "  bowling(match_id, season, innings, team, opponent, venue, bowler, balls, runs, wickets, dots)\n"
+    "  team_innings(match_id, season, innings, team, opponent, venue, runs, wickets, balls, pp_runs, pp_wickets,\n"
+    "               mid_runs, mid_wickets, death_runs, death_wickets, death_balls, won)\n"
+    "  standings(season, team, played, won, lost, no_result, points, nrr, position)\n"
+    "  champions(season, champion, runner_up, final_match_id); appearances(match_id, season, team, player)\n"
+    "  deliveries(match_id, season, innings, over, phase, batting_team, bowling_team, batter, bowler, runs_bat,\n"
+    "             extras, wides, noballs, runs_total, wicket_kind, player_out)\n"
+    "Players use Cricsheet names with initials, e.g. 'V Kohli', 'RG Sharma', 'MS Dhoni'.\n"
 )
 
 
@@ -28,7 +35,7 @@ class TextToSQL:
         self.ref = reference_month
 
     def generate(self, question: str) -> str:
-        prompt = (f"{SCHEMA_HINT}The current month is {self.ref}. Write ONE SQLite SELECT statement that answers "
+        prompt = (f"{SCHEMA_HINT}The latest season is {self.ref}. Write ONE SQLite SELECT statement that answers "
                   f"the question. Return only SQL, no explanation.\nQuestion: {question}\nSQL:")
         sql = str(getattr(self.llm.invoke(prompt), "content", "")).strip()
         sql = re.sub(r"^```(?:sql)?|```$", "", sql, flags=re.M).strip().rstrip(";")

@@ -1,45 +1,65 @@
 import pytest
 
-from aegisiq.agents.nlu import classify_intent, extract_entities, parse_period
 from aegisiq.schemas import Intent
 
 
-@pytest.mark.parametrize("text,expected", [
-    ("revenue in Q3 2025", ("2025-07", "2025-09")),
-    ("spend in March 2025", ("2025-03", "2025-03")),
-    ("H2 2024 results", ("2024-07", "2024-12")),
-    ("first half of 2025", ("2025-01", "2025-06")),
-    ("at the end of 2025", ("2025-10", "2025-12")),
-    ("during 2024", ("2024-01", "2024-12")),
-    ("in 2025-11", ("2025-11", "2025-11")),
-    ("no period here", (None, None)),
+@pytest.fixture(scope="module")
+def p(svc):
+    return svc.parser
+
+
+@pytest.mark.parametrize("q,player", [
+    ("Virat Kohli runs in 2016", "V Kohli"), ("Thala strike rate", "MS Dhoni"), ("Hitman sixes", "RG Sharma"),
+    ("What did SKY score in 2023?", "SA Yadav"), ("Bumrah wickets", "JJ Bumrah"), ("V Kohli average", "V Kohli"),
+    ("how many runs did kholi score in 2016", "V Kohli"),
 ])
-def test_parse_period(text, expected):
-    assert parse_period(text) == expected
+def test_player_resolution(p, q, player):
+    assert p.parse(q).players == [player]
 
 
-def test_entities_and_aliases():
-    e = extract_entities("How much did Asia Pacific spend on logistics in Q1 2025?")
-    assert e.regions == ["APAC"] and e.departments == ["Operations"] and e.metric == "expenses"
+def test_ambiguous_surname_is_flagged(p):
+    e = p.parse("How many wickets did Sharma take in 2015?")
+    assert e.players and e.assumptions
 
 
-def test_pronoun_it_is_not_the_it_department():
-    assert extract_entities("Is it true that revenue fell?").departments == []
-    assert extract_entities("Why did IT costs spike?").departments == ["IT"]
+def test_ordinary_words_are_not_players(p):
+    assert p.parse("Who topped the points table in IPL 2016?").players == []
+    assert p.parse("CSK vs MI head to head").players == []
 
 
-def test_cloud_spend_is_not_cloud_suite():
-    e = extract_entities("Why did North America cloud spend spike in November 2024?")
-    assert e.products == [] and e.departments == ["IT"]
+def test_teams_and_venues(p):
+    e = p.parse("CSK vs MI at Wankhede")
+    assert e.teams == ["Chennai Super Kings", "Mumbai Indians"] and e.venues == ["Wankhede Stadium, Mumbai"]
+    assert p.parse("Delhi Daredevils wins in 2012").teams == ["Delhi Capitals"]
+
+
+@pytest.mark.parametrize("q,periods", [
+    ("Kohli runs from 2016 to 2018", [[2016, 2018]]), ("Bumrah wickets since 2023", [[2023, 2026]]),
+    ("Rajasthan wins last season", [[2026, 2026]]), ("Compare Kohli's runs in 2015 and 2016", [[2015, 2015], [2016, 2016]]),
+])
+def test_seasons(p, q, periods):
+    assert p.parse(q).periods == periods
+
+
+@pytest.mark.parametrize("q,op", [
+    ("Who scored the most runs in IPL 2016?", "rank"), ("Who won IPL 2019?", "champion"),
+    ("CSK vs MI head to head", "head_to_head"), ("Compare Kohli's runs in 2015 and 2016", "change"),
+    ("Where did RCB finish in 2016?", "team_record"), ("Kohli strike rate in 2016", "stat"),
+])
+def test_operations(p, q, op):
+    assert p.parse(q).operation == op
 
 
 @pytest.mark.parametrize("q,intent", [
-    ("What was total revenue for EMEA in Q3 2025?", Intent.DATA),
-    ("How much did APAC spend on Marketing in March 2025?", Intent.DATA),
-    ("Why did Cloud Suite revenue fall in EMEA in Q3 2025?", Intent.HYBRID),
-    ("What caused the jump in North America operations costs?", Intent.HYBRID),
-    ("What is Project Lantern?", Intent.DOCUMENT),
-    ("How long was the VPN gateway outage?", Intent.DOCUMENT),
+    ("Why did Mumbai Indians do so badly in 2022?", Intent.HYBRID), ("What went right for KKR in 2024?", Intent.HYBRID),
+    ("Kohli struggled in 2022. What changed?", Intent.HYBRID), ("What happened in the 2019 final?", Intent.DOCUMENT),
+    ("How many runs did Virat Kohli score in 2016?", Intent.DATA), ("Tell me about Lasith Malinga", Intent.DOCUMENT),
 ])
-def test_intent(q, intent):
-    assert classify_intent(q, extract_entities(q)) == intent
+def test_intent(p, q, intent):
+    assert p.classify(q, p.parse(q)) == intent
+
+
+@pytest.mark.parametrize("q", ["Who is the captain of CSK?", "Which team will win IPL 2027?",
+                               "How many runs did Don Bradman score?", "What is Virat Kohli's salary?"])
+def test_out_of_scope_is_detected(p, q):
+    assert p.parse(q).unknown_terms

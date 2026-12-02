@@ -10,10 +10,11 @@ RUN pip install --index-url https://download.pytorch.org/whl/cpu torch \
  && pip install -r requirements.txt
 
 COPY aegisiq ./aegisiq
+COPY data_raw ./data_raw
 COPY tests ./tests
 COPY pyproject.toml README.md ./
 
-# Pre-download the embedding model and generate the synthetic dataset at build time
+# Pre-download the embedding model and build the IPL knowledge base at build time
 RUN python -c "from sentence_transformers import SentenceTransformer as S; S('sentence-transformers/all-MiniLM-L6-v2')" \
  && python -m aegisiq.data.seed
 

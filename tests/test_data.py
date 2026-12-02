@@ -1,56 +1,57 @@
-import json
-
 import pytest
 
-from aegisiq.data.catalog import REGIONS
-from aegisiq.data.database import Database
+from aegisiq.data.ipl_loader import parse_match, team, venue
 
 
-def test_seed_produces_required_scale(settings):
-    docs = list(settings.docs_dir.glob("*.md"))
-    cases = json.loads(settings.eval_path.read_text())
-    assert len(docs) >= 200
-    assert len(cases) >= 100
-    assert {c["kind"] for c in cases} == {"retrieval", "data", "investigation"}
+def test_load_counts(db):
+    assert db.scalar("SELECT COUNT(*) FROM matches") >= 1200
+    assert db.scalar("SELECT COUNT(*) FROM deliveries") > 250_000
+    assert db.seasons()[0] == 2008 and len(db.seasons()) >= 18
 
 
-def test_seed_is_deterministic(settings, tmp_path):
-    from aegisiq.config import Settings
-    from aegisiq.data.seed import seed
-
-    other = Settings(data_dir=tmp_path)
-    seed(other)
-    assert other.eval_path.read_text() == settings.eval_path.read_text()
+def test_super_overs_excluded(db):
+    assert db.scalar("SELECT MAX(innings) FROM deliveries") == 2
 
 
-def test_aggregates_are_consistent(settings):
-    db = Database(settings.db_path)
-    total = db.total("revenue", start="2025-01", end="2025-12")
-    by_region = db.aggregate("revenue", start="2025-01", end="2025-12", group_by=["region"])
-    assert {r["region"] for r in by_region} == set(REGIONS)
-    assert sum(r["value"] for r in by_region) == pytest.approx(total)
-
-
-def test_invalid_metric_and_grouping_rejected(settings):
-    db = Database(settings.db_path)
-    with pytest.raises(ValueError):
-        db.total("profit")
-    with pytest.raises(ValueError):
-        db.aggregate("revenue", group_by=["department"])
-
-
-@pytest.mark.parametrize("sql", [
-    "DELETE FROM revenue",
-    "DROP TABLE expenses",
-    "INSERT INTO revenue VALUES ('2030-01','X','Y',1,1,1)",
-    "SELECT 1; DROP TABLE revenue",
-    "PRAGMA table_info(revenue)",
+@pytest.mark.parametrize("season,champion,runner_up", [
+    (2008, "Rajasthan Royals", "Chennai Super Kings"),
+    (2016, "Sunrisers Hyderabad", "Royal Challengers Bengaluru"),
+    (2019, "Mumbai Indians", "Chennai Super Kings"),
+    (2022, "Gujarat Titans", "Rajasthan Royals"),
+    (2025, "Royal Challengers Bengaluru", "Punjab Kings"),
 ])
-def test_safe_select_blocks_writes(settings, sql):
+def test_champions_match_history(db, season, champion, runner_up):
+    r = db.query("SELECT champion, runner_up FROM champions WHERE season=?", (season,))[0]
+    assert (r["champion"], r["runner_up"]) == (champion, runner_up)
+
+
+def test_known_records(db):
+    assert db.scalar("SELECT SUM(runs) FROM batting WHERE batter='V Kohli' AND season=2016") == 973
+    assert db.scalar("SELECT MAX(runs) FROM batting") == 175  # Gayle 2013
+    assert db.scalar("SELECT MAX(runs) FROM team_innings WHERE season=2024") == 287  # SRH v RCB
+
+
+def test_standings(db):
+    mi = db.query("SELECT * FROM standings WHERE season=2022 AND team='Mumbai Indians'")[0]
+    assert (mi["won"], mi["position"]) == (4, 10)
+    assert db.scalar("SELECT team FROM standings WHERE season=2016 AND position=1") == "Gujarat Lions"
+
+
+def test_names_are_normalised():
+    assert team("Delhi Daredevils") == "Delhi Capitals"
+    assert team("Kings XI Punjab") == "Punjab Kings"
+    assert venue("M Chinnaswamy Stadium, Bangalore", "Bangalore") == venue("M Chinnaswamy Stadium, Bengaluru", "x")
+
+
+def test_parse_match_minimal():
+    text = ("version,1.9.0\ninfo,team,A\ninfo,team,B\ninfo,date,2020/01/01\ninfo,match_id,1\n"
+            "ball,1,0.1,A,x,y,z,4,0,,,,,,\"\",\"\",0.1,,,,\nball,3,0.1,A,x,y,z,6,0,,,,,,\"\",\"\",0.1,,,,\n")
+    info, balls, _ = parse_match(text)
+    assert info["teams"] == ["A", "B"] and len(balls) == 1 and balls[0]["runs_bat"] == 4
+
+
+@pytest.mark.parametrize("sql", ["DELETE FROM matches", "DROP TABLE batting", "SELECT 1; DROP TABLE matches",
+                                 "PRAGMA table_info(matches)"])
+def test_safe_select_blocks_writes(db, sql):
     with pytest.raises(ValueError):
-        Database(settings.db_path).safe_select(sql)
-
-
-def test_safe_select_allows_reads(settings):
-    rows = Database(settings.db_path).safe_select("SELECT region, SUM(revenue) AS r FROM revenue GROUP BY region")
-    assert len(rows) == 4
+        db.safe_select(sql)

@@ -46,9 +46,14 @@ def parse_markdown(raw: str, fallback_id: str) -> Document:
     return Document(
         doc_id=meta.get("doc_id", fallback_id), title=meta.get("title", fallback_id),
         doc_type=meta.get("doc_type", "document"), date=meta.get("date", "1970-01-01"),
-        region=meta.get("region"), product=meta.get("product"), department=meta.get("department"),
+        season=int(meta["season"]) if meta.get("season", "").isdigit() else None,
+        teams=_list(meta.get("teams")), players=_list(meta.get("players")), venue=meta.get("venue") or None,
         access=_access(meta.get("access")), text=body,
     )
+
+
+def _list(value: str | None) -> list[str]:
+    return [v.strip() for v in value.split("|") if v.strip()] if value else []
 
 
 def _extract_pdf(path: Path) -> str:
@@ -108,8 +113,8 @@ def load_binary(path: Path) -> Document | None:
         doc_id=meta.get("doc_id", path.stem), title=meta.get("title", path.stem.replace("_", " ")),
         doc_type=meta.get("doc_type", path.suffix.lstrip(".").lower()),
         date=meta.get("date", date.fromtimestamp(path.stat().st_mtime).isoformat()),
-        region=meta.get("region"), product=meta.get("product"), department=meta.get("department"),
-        access=_access(meta.get("access")), source_path=str(path), text=text.strip(),
+        season=meta.get("season"), teams=meta.get("teams", []), players=meta.get("players", []),
+        venue=meta.get("venue"), access=_access(meta.get("access")), source_path=str(path), text=text.strip(),
     )
 
 
@@ -154,8 +159,8 @@ def chunk_document(doc: Document, chunk_size: int = 700, overlap: int = 100) -> 
         windows.append(current)
 
     metadata = {
-        "doc_id": doc.doc_id, "title": doc.title, "doc_type": doc.doc_type, "date": doc.date,
-        "region": doc.region, "product": doc.product, "department": doc.department, "access": doc.access,
+        "doc_id": doc.doc_id, "title": doc.title, "doc_type": doc.doc_type, "date": doc.date, "season": doc.season,
+        "teams": doc.teams, "players": doc.players, "venue": doc.venue, "access": doc.access,
     }
     return [
         Chunk(chunk_id=f"{doc.doc_id}#c{i}", doc_id=doc.doc_id, title=doc.title, text=w, metadata=metadata)

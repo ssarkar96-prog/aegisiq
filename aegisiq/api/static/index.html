@@ -3,68 +3,87 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>AegisIQ — Evidence-Grounded Enterprise Intelligence</title>
+  <title>AegisIQ: ask the IPL</title>
+  <meta name="description" content="Ask anything about the IPL. Answers are worked out from ball-by-ball records and show where every fact came from." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=Big+Shoulders+Display:wght@600;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-  <header>
-    <div class="brand"><span class="logo">◆</span> AegisIQ <small>evidence-grounded enterprise intelligence</small></div>
-    <div class="hdr-right">
-      <input id="apikey" class="apikey" type="password" placeholder="API key (optional in dev mode)" />
-      <div id="status" class="status">connecting…</div>
+  <header class="board">
+    <div class="board-inner">
+      <p class="brand">AegisIQ</p>
+      <h1>Ask anything about the IPL.</h1>
+      <p class="lede" id="lede">Every answer is worked out from the ball-by-ball record of every IPL match, and shows where each fact came from.</p>
+
+      <div id="key-row" class="key-row hidden">
+        <label for="apikey">Access key</label>
+        <input id="apikey" type="password" autocomplete="off" placeholder="Paste the key you were given" />
+        <button id="save-key" type="button" class="ghost">Save key</button>
+      </div>
+
+      <form id="ask" class="slate" autocomplete="off">
+        <label for="question" class="sr-only">Your question</label>
+        <input id="question" placeholder="Who scored the most runs in 2016?" maxlength="300" />
+        <button type="submit">Ask</button>
+      </form>
+      <div class="chips" id="examples" aria-label="Example questions"></div>
     </div>
   </header>
 
-  <main>
-    <aside>
-      <h2>Detected anomalies</h2>
-      <p class="hint">Revenue declines and expense spikes found in the SQL data. Click one to run an automated investigation.</p>
-      <ul id="anomalies"></ul>
-    </aside>
-
-    <section class="workspace">
-      <form id="ask">
-        <input id="question" autocomplete="off" placeholder="Ask a business question, e.g. Why did Cloud Suite revenue fall in EMEA in Q3 2025?" />
-        <button type="submit">Ask</button>
-      </form>
-      <div class="examples" id="examples"></div>
-
-      <div id="result" class="hidden">
-        <div class="answer-head">
-          <span id="intent" class="pill"></span>
-          <span id="confidence" class="pill"></span>
-          <span id="grounding" class="pill"></span>
-        </div>
-        <div id="answer" class="answer"></div>
-
-        <div id="hypotheses-wrap" class="hidden">
-          <h3>Hypotheses tested</h3>
-          <table id="hypotheses"><thead><tr><th>Hypothesis</th><th>Status</th><th>Support</th><th>Evidence</th></tr></thead><tbody></tbody></table>
-        </div>
-
-        <div id="impact-wrap" class="hidden">
-          <h3>Impact check</h3>
-          <div id="impact" class="impact"></div>
-        </div>
-        <div id="unexplained-wrap" class="hidden">
-          <h3>Unexplained evidence (needs human review)</h3>
-          <div id="unexplained" class="muted"></div>
-        </div>
-
-        <h3>Evidence</h3>
-        <div id="evidence"></div>
-
-        <details>
-          <summary>Claim validation</summary>
-          <table id="claims"><thead><tr><th>Claim</th><th>Cites</th><th>Support</th><th>Grounded</th></tr></thead><tbody></tbody></table>
-        </details>
-        <details>
-          <summary>Agent trace</summary>
-          <ol id="trace"></ol>
-        </details>
+  <main class="pitch">
+    <section class="answer-col" aria-live="polite">
+      <div id="empty" class="empty">
+        <h2>Try a question</h2>
+        <p>Ask about a player, a team, a season or a match. You can use nicknames like Thala, Hitman or SKY, and team short names like CSK or RCB.</p>
+        <p>Or pick a season from the list. AegisIQ found these by comparing every team and regular player with their own previous seasons. It will explain what changed.</p>
       </div>
+
+      <article id="result" class="hidden">
+        <p id="status" class="status"></p>
+        <div id="answer" class="answer"></div>
+        <p id="assumed" class="assumed hidden"></p>
+
+        <section id="factors-wrap" class="hidden">
+          <h3>What changed</h3>
+          <table id="factors">
+            <thead><tr><th scope="col">Factor</th><th scope="col">Before</th><th scope="col">That season</th><th scope="col">Verdict</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </section>
+
+        <section>
+          <h3>Where this comes from</h3>
+          <ol id="evidence" class="evidence"></ol>
+        </section>
+
+        <details>
+          <summary>Fact check, sentence by sentence</summary>
+          <ul id="claims" class="claims"></ul>
+        </details>
+        <details>
+          <summary>How the answer was built</summary>
+          <ol id="trace" class="trace"></ol>
+        </details>
+      </article>
     </section>
+
+    <aside class="rail" aria-labelledby="rail-title">
+      <h2 id="rail-title">Seasons that stood out</h2>
+      <div class="tabs" role="tablist">
+        <button role="tab" aria-selected="true" data-kind="team">Teams</button>
+        <button role="tab" aria-selected="false" data-kind="player">Players</button>
+      </div>
+      <ul id="anomalies" class="seasons"></ul>
+      <button id="more" class="ghost hidden" type="button">Show more</button>
+    </aside>
   </main>
+
+  <footer class="foot">
+    <p>Match data from <a href="https://cricsheet.org" rel="noopener">Cricsheet</a>, used under the Open Data Commons Attribution License. Not affiliated with the IPL or the BCCI. Scorecards only: injuries, auctions and captaincy aren't in the data.</p>
+    <p id="engine" class="engine"></p>
+  </footer>
   <script src="/static/app.js"></script>
 </body>
 </html>

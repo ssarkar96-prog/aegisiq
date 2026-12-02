@@ -43,8 +43,8 @@ class AegisIQ:
             except Exception as exc:
                 log.warning("LLM hypothesizer unavailable (%s)", exc)
         self.investigator = InvestigationWorkflow(self.tools, self.settings, self.validator, hypothesizer)
-        self.reference_month = self.settings.reference_month or self._latest_month()
         self.parser = self._build_parser()
+        self.tools.parser = self.parser
         self.text_to_sql = self._build_text_to_sql()
         self.workflow = QueryWorkflow(self.tools, self.detector, self.investigator, self.synthesizer, self.settings,
                                       parser=self.parser, text_to_sql=self.text_to_sql, validator=self.validator)
@@ -52,19 +52,10 @@ class AegisIQ:
         self.indexed_chunks = 0
         self.ingest()
 
-    def _latest_month(self) -> str:
-        rows = self.db.safe_select("SELECT MAX(month) AS m FROM revenue")
-        return rows[0]["m"] if rows and rows[0]["m"] else "2025-12"
-
     def _build_parser(self):
-        from aegisiq.agents.nlu import LLMQueryParser, QueryParser
+        from aegisiq.agents.nlu import QueryParser
 
-        if self.settings.llm_model:
-            try:
-                return LLMQueryParser(self.settings.llm_model, reference_month=self.reference_month)
-            except Exception as exc:
-                log.warning("LLM query parser unavailable (%s); using rules", exc)
-        return QueryParser(reference_month=self.reference_month)
+        return QueryParser(self.db.player_activity(), self.db.venues(), set(), self.db.latest_season())
 
     def _build_answerability(self):
         from aegisiq.evidence.answerability import AnswerabilityChecker
@@ -79,7 +70,7 @@ class AegisIQ:
         try:
             from aegisiq.agents.text_to_sql import TextToSQL
 
-            return TextToSQL(self.settings.llm_model, self.db, self.reference_month)
+            return TextToSQL(self.settings.llm_model, self.db, str(self.db.latest_season()))
         except Exception as exc:
             log.warning("text-to-SQL unavailable (%s)", exc)
             return None
@@ -93,7 +84,11 @@ class AegisIQ:
         return self.status()
 
     def status(self) -> dict:
+        seasons = self.db.seasons()
         return {
+            "matches": self.db.scalar("SELECT COUNT(*) FROM matches"),
+            "first_season": seasons[0] if seasons else None,
+            "last_season": seasons[-1] if seasons else None,
             "documents": len(self.retriever.documents),
             "chunks": self.indexed_chunks,
             "embedder": self.retriever.embedder.name,
@@ -118,10 +113,13 @@ class AegisIQ:
 
 
 _instance: AegisIQ | None = None
+_instance_lock = threading.Lock()
 
 
 def get_service() -> AegisIQ:
     global _instance
     if _instance is None:
-        _instance = AegisIQ()
+        with _instance_lock:
+            if _instance is None:
+                _instance = AegisIQ()
     return _instance

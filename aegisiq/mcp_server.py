@@ -20,9 +20,9 @@ from aegisiq.service import get_service
 
 mcp = _Server(
     name="aegisiq",
-    instructions="Evidence-grounded enterprise intelligence. Use ask_question for natural-language questions, "
-                 "list_anomalies + investigate_anomaly for root-cause analysis, and search_documents / "
-                 "query_metric / run_sql for raw evidence. Always cite evidence ids in your answers.",
+    instructions="Evidence-grounded IPL cricket intelligence (2008 onwards, Cricsheet data). Use ask_question for "
+                 "natural-language questions, list_anomalies + investigate_anomaly for 'why did X happen' analysis, "
+                 "and search_documents / ipl_stats / run_sql for raw evidence. Always cite evidence ids.",
 )
 
 
@@ -36,41 +36,39 @@ def ask_question(question: str) -> str:
 
 
 @mcp.tool()
-def search_documents(query: str, k: int = 5, region: str | None = None) -> str:
-    """Hybrid (dense + BM25) search over enterprise documents."""
-    hits = get_service().tools.search_documents(query, k=k, regions=[region] if region else None)
+def search_documents(query: str, k: int = 5, team: str | None = None, season: int | None = None) -> str:
+    """Hybrid search over IPL match reports, season reviews, team seasons and player profiles."""
+    hits = get_service().tools.search_documents(query, k=k, teams=[team] if team else None, season_from=season,
+                                                 season_to=season)
     return json.dumps(hits, default=str)
 
 
 @mcp.tool()
-def query_metric(metric: str, region: str | None = None, subject: str | None = None, start: str | None = None,
-                 end: str | None = None, group_by: str | None = None) -> str:
-    """Aggregate revenue | expenses | units | gross_margin. Months are YYYY-MM; group_by is comma-separated."""
-    result = get_service().tools.query_metric(
-        metric, [region] if region else None, [subject] if subject else None, start, end,
-        [g.strip() for g in group_by.split(",")] if group_by else None)
-    return json.dumps(result, default=str)
+def ipl_stats(question: str) -> str:
+    """Answer an IPL stats question from the database, e.g. 'Kohli runs in 2016', 'most wickets at Wankhede'."""
+    return json.dumps(get_service().tools.stats(question), default=str)
 
 
 @mcp.tool()
 def list_anomalies() -> str:
-    """List detected revenue declines and expense spikes."""
+    """Team and player seasons that stand out against their own previous seasons."""
     return json.dumps(get_service().tools.list_anomalies(), default=str)
 
 
 @mcp.tool()
 def investigate_anomaly(anomaly_id: str) -> str:
-    """Run the automated root-cause investigation for an anomaly id from list_anomalies."""
+    """Run the automated 'why' investigation for an anomaly id from list_anomalies."""
     report = get_service().investigate(anomaly_id)
     if report is None:
         return json.dumps({"error": f"unknown anomaly {anomaly_id}"})
-    return report.model_dump_json(include={"narrative", "confidence", "hypotheses", "evidence", "validation"})
+    return report.model_dump_json(include={"narrative", "confidence", "hypotheses", "key_matches", "evidence",
+                                           "validation"})
 
 
 @mcp.tool()
 def run_sql(sql: str) -> str:
-    """Read-only SQL over revenue(month, region, product, revenue, units, cogs) and
-    expenses(month, region, department, amount)."""
+    """Read-only SQL over matches, deliveries, batting, bowling, team_innings, standings, champions, appearances.
+    Players use Cricsheet names, e.g. 'V Kohli'."""
     try:
         return json.dumps(get_service().tools.run_sql(sql), default=str)
     except ValueError as exc:

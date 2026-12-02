@@ -1,38 +1,23 @@
-from aegisiq.analytics.anomaly import DetectorConfig, detect_in_series
-from aegisiq.schemas import AnomalyKind
-
-PLANTED = {
-    ("revenue_decline", "EMEA", "Cloud Suite", "2025-07"),
-    ("expense_spike", "APAC", "Marketing", "2025-03"),
-    ("expense_spike", "North America", "Operations", "2025-09"),
-    ("revenue_decline", "LATAM", "FieldOps Mobile", "2025-10"),
-    ("expense_spike", "North America", "IT", "2024-11"),
-}
+def test_known_seasons_are_flagged(svc):
+    ids = {a.anomaly_id for a in svc.detector.detect()}
+    assert "team-mumbai-indians-2022-slump" in ids
+    assert "team-kolkata-knight-riders-2024-surge" in ids
+    assert "bat-shubman-gill-2023-surge" in ids
 
 
-def _months(n):
-    return [f"{2024 + i // 12}-{i % 12 + 1:02d}" for i in range(n)]
+def test_volume_is_reasonable(svc):
+    found = svc.detector.detect()
+    assert 50 <= len(found) <= 200
+    assert sum(a.kind.subject_type == "team" for a in found) >= 5
 
 
-def test_detects_exactly_the_planted_anomalies(svc):
-    found = {(a.kind.value, a.region, a.subject, a.start_month) for a in svc.detector.detect()}
-    assert found == PLANTED
+def test_strike_rates_are_judged_against_their_era(svc):
+    # 2024-26 scoring inflation must not flag most regular batters as "surging"
+    recent = [a for a in svc.detector.detect() if a.season >= 2024 and a.kind.value == "batting_surge"]
+    assert len(recent) < 25
 
 
-def test_flat_noisy_series_has_no_anomalies():
-    vals = [100, 102, 98, 101, 99, 103, 97, 100, 102, 98, 101, 99]
-    series = list(zip(_months(12), vals))
-    assert detect_in_series(series, AnomalyKind.REVENUE_DECLINE, DetectorConfig()) == []
-    assert detect_in_series(series, AnomalyKind.EXPENSE_SPIKE, DetectorConfig()) == []
-
-
-def test_sustained_decline_is_one_merged_anomaly():
-    vals = [100, 101, 99, 100, 102, 98, 100, 70, 69, 71, 70, 72]
-    groups = detect_in_series(list(zip(_months(12), vals)), AnomalyKind.REVENUE_DECLINE, DetectorConfig())
-    assert len(groups) == 1 and len(groups[0]) == 5  # baseline is not contaminated by the shifted level
-
-
-def test_anomaly_lookup_and_matching(svc):
-    a = svc.detector.match(["EMEA"], ["Cloud Suite"], "2025-07", "2025-09", AnomalyKind.REVENUE_DECLINE)
-    assert a is not None and svc.detector.get(a.anomaly_id) == a
-    assert svc.detector.match(["EMEA"], ["DataVault"], "2025-07", "2025-09") is None
+def test_on_demand_profile(svc):
+    a = svc.detector.profile(["V Kohli"], [], 2022)
+    assert a.kind.value == "batting_slump" and a.baseline_seasons == [2019, 2020, 2021]
+    assert svc.detector.profile([], ["Gujarat Titans"], 2022) is None  # first season: nothing to compare with

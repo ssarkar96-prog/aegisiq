@@ -53,12 +53,12 @@ class Settings(BaseModel):
     cors_origins: str = "*"  # comma-separated
     log_queries: bool = True
 
-    # "Now" for relative dates (last quarter, YTD…). Default: the latest month in the data.
-    reference_month: str | None = None
+
+    raw_data: Path = Field(default=PROJECT_ROOT / "data_raw" / "ipl_csv.zip")  # Cricsheet IPL CSV zip
 
     @property
     def db_path(self) -> Path:
-        return self.data_dir / "aegisiq.db"
+        return self.data_dir / "ipl.db"
 
     @property
     def docs_dir(self) -> Path:
@@ -73,6 +73,7 @@ class Settings(BaseModel):
         kwargs: dict = {}
         mapping = {
             "DATA_DIR": "data_dir",
+            "RAW_DATA": "raw_data",
             "EMBEDDING_BACKEND": "embedding_backend",
             "EMBEDDING_MODEL": "embedding_model",
             "VECTOR_BACKEND": "vector_backend",
@@ -93,7 +94,6 @@ class Settings(BaseModel):
             "ENTAILMENT": "entailment",
             "NLI_MODEL": "nli_model",
             "LLM_MODEL": "llm_model",
-            "REFERENCE_MONTH": "reference_month",
             "API_KEYS": "api_keys",
             "RATE_LIMIT_PER_MINUTE": "rate_limit_per_minute",
             "CORS_ORIGINS": "cors_origins",

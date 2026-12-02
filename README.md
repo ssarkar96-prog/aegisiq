@@ -1,17 +1,38 @@
-# AegisIQ — Evidence-Grounded Enterprise Intelligence Platform
+# AegisIQ — Evidence-Grounded IPL Intelligence
 
-> **v2:** see [`docs/IMPROVEMENTS.md`](docs/IMPROVEMENTS.md) for the changes, the hard and blind evaluation
-> suites, and before/after results. On a blind held-out set: overall accuracy went from 42% to **80%**, wrong
-> refusals from 44% to **8%**, and adversarial-claim detection from 31% to **63%** (heuristics only; NLI not yet measured).
+Ask anything about the IPL in plain English: *"Who scored the most runs in 2016?"*, *"Why did Mumbai
+Indians do so badly in 2022?"*, *"What happened in the 2019 final?"*. AegisIQ answers from the
+ball-by-ball record of every IPL match (2008–2026). It combines **document RAG** over auto-written match
+reports and season reviews with **SQL analytics** over the scorecards. Every sentence cites its source
+(`[E1]`, `[E2]`, …) and is **validated** against that source before it is shown.
 
-AegisIQ answers business questions by combining **document RAG** with **structured-data analysis**.
-Every sentence it produces cites its evidence (`[E1]`, `[E2]`, …) and is **validated** against that
-evidence before it is returned. When it detects a business anomaly (a revenue decline or an expense
-spike), it runs an **automated investigation**: it quantifies the impact, checks whether the change is
-isolated, tests competing root-cause hypotheses against documents, and writes a grounded narrative.
+It also scans every team and regular player for **seasons that stood out** against their own history,
+such as Mumbai Indians' 2022 collapse, KKR's 2024 turnaround or Shubman Gill's 890-run 2023, and
+**investigates why**. It tests measurable explanations (top-order output, death-over bowling, dot balls,
+dismissal rate, departed key players…) against previous seasons and cites real matches as examples.
 
 **Stack:** Python · LangChain · LangGraph · RAG · MCP · FastAPI · Pydantic · Qdrant · SQLite ·
 Sentence Transformers · Hugging Face · PyTorch · Docker · pytest · HTML/CSS/JavaScript
+
+**Data:** [Cricsheet](https://cricsheet.org) IPL ball-by-ball data (1,243 matches, 295k deliveries),
+Open Data Commons Attribution License. The raw zip ships in `data_raw/`. Not affiliated with the IPL or BCCI.
+
+---
+
+## What it can answer
+
+| Kind of question | Example | How |
+|---|---|---|
+| Player stats | "Thala's strike rate in 2019", "Bumrah economy in the death overs in 2020" | SQL over deliveries / scorecards |
+| Leaderboards | "Most sixes at Wankhede", "best economy in 2022", "top 3 wicket takers all time" | SQL with qualification rules |
+| Team records | "Where did RCB finish in 2016?", "CSK vs MI head to head", "How many titles has CSK won?" | league tables, results |
+| Comparisons | "Compare Kohli's runs in 2015 and 2016", "Kohli runs from 2016 to 2018" | two-period SQL |
+| Matches & seasons | "What happened in the 2019 final?", "Tell me about Lasith Malinga" | RAG over 1,645 generated documents |
+| Why questions | "Why did Kohli struggle in 2022?", "What went right for KKR in 2024?" | investigation workflow |
+| Out of scope | "Who is the captain of CSK?", "Who will win IPL 2027?" | **refuses**, says what the data covers |
+
+Names work the way fans type them: *Virat Kohli*, *Kohli*, *kholi* (typo), *King Kohli*; *Thala*, *Hitman*,
+*SKY*, *ABD*; *CSK*, *RCB*, *Delhi Daredevils* (folded into Delhi Capitals); *Chepauk*, *Kotla*.
 
 ---
 
@@ -19,201 +40,120 @@ Sentence Transformers · Hugging Face · PyTorch · Docker · pytest · HTML/CSS
 
 ```mermaid
 flowchart LR
-    subgraph Sources
-        D[(208 documents<br/>markdown + front matter)]
-        S[(SQLite<br/>revenue · expenses)]
+    Z[(Cricsheet zip)] --> L[Loader] --> S[(SQLite: matches, deliveries,<br/>scorecards, tables, champions)]
+    S --> G[Document generator] --> D[(1,645 docs: match reports,<br/>season & team reviews, profiles)]
+    D --> C[Chunker] --> E[Embeddings: Sentence-Transformers<br/>or hashing] --> Q[(Qdrant / memory)]
+    C --> B[BM25 inverted index]
+    Q & B --> H[Hybrid retrieval → RRF → priors → reranker]
+    S --> A[Season anomaly detector<br/>league-relative]
+    subgraph LangGraph
+      U[understand] -->|data| QD[analytics]
+      U -->|document| R[retrieve] --> AS[answerable?] --> SY[synthesize] --> V[validate] --> RP[repair]
+      U -->|why| INV[investigation:<br/>quantify → checks → score → examples → synthesize → validate]
+      U -->|out of scope| AB[abstain]
     end
-    subgraph Retrieval
-        C[Chunker] --> E[Sentence-Transformers<br/>embeddings]
-        E --> Q[(Qdrant)]
-        C --> B[BM25]
-        Q & B --> H[Hybrid retriever<br/>RRF + metadata priors]
-    end
-    subgraph Analytics
-        S --> AD[Anomaly detector<br/>robust z / clean baseline]
-    end
-    subgraph Agents[LangGraph workflows]
-        U[understand] -->|document| R[retrieve] --> AS[assess answerability]
-        U -->|data| QD[query_data]
-        U -->|why?| INV[investigate]
-        AS --> SY[synthesize] --> V[validate] -->|ungrounded| RP[repair] --> V
-        AS -->|insufficient| AB[abstain]
-        INV --> IW[[quantify → scope → hypothesize →<br/>gather evidence → score → synthesize → validate]]
-    end
-    D --> C
-    H --> R & IW
-    S --> QD & IW
-    AD --> INV
-    Agents --> API[FastAPI + Web UI]
-    Agents --> MCP[MCP server]
+    H --> R & INV
+    S --> QD & INV
+    A --> INV
+    LangGraph --> API[FastAPI + web UI] & MCP[MCP server]
 ```
 
-### The two workflows
+**Question understanding** (`agents/nlu.py`): player/team/venue resolution (full names, Cricsheet initials,
+nicknames, surnames with ambiguity notes, swapped-letter typos), seasons (single, ranges, "since 2020",
+"last season"), metric, operation (stat, leaderboard, comparison, head-to-head, champion, team record), phase
+(powerplay / middle / death), stage (final / playoffs), and an **out-of-scope detector** (captains,
+salaries, injuries, future seasons, other formats).
 
-**Question answering** (`aegisiq/agents/graph.py`):
+**Analytics** (`analytics/queries.py`): every answer comes with an evidence text containing every number
+it states, so the validator can check it. Rate leaderboards apply minimum qualifications (balls/innings).
 
-| Node | What it does |
-|---|---|
-| `understand` | Deterministic NLU: intent (`document` / `data` / `hybrid`) plus regions, products, departments, period and metric |
-| `retrieve` | Hybrid dense + BM25 search with Reciprocal Rank Fusion and soft metadata priors |
-| `query_data` | Whitelisted, parameterised SQL aggregation, returned as citable data evidence |
-| `investigate` | "Why" questions are matched to a detected anomaly and handed to the investigation workflow |
-| `assess` | Answerability gate: abstains unless one evidence item covers the question's named terms |
-| `synthesize` | Extractive (default, can't hallucinate) or any LangChain chat model (`AEGIS_LLM_MODEL`) |
-| `validate` → `repair` | Claim-level validation; ungrounded claims are stripped (a cycle in the graph) |
+**Anomaly detection** (`analytics/anomaly.py`): each team/player season is compared with the same
+subject's previous 2–3 seasons: team win %, batting average plus **league-relative** strike rate, bowling
+**league-relative** economy. That's needed because scoring jumped from 2023 with the impact-player rule.
+138 seasons flagged, including all the famous ones.
 
-**Anomaly investigation** (`aegisiq/agents/investigation.py`):
-`quantify → scope → hypothesize → gather_evidence → score_hypotheses → synthesize → validate`
+**Investigations** (`agents/investigation.py`): checks are measurable hypotheses. For teams: batting run
+rate, runs conceded, powerplay wickets, death-over economy, close finishes, top-order output, and the
+previous seasons' key batter and bowler. For batters: balls per dismissal, dot %, boundary %, phase strike
+rates, low scores, batting position. For bowlers: phase economies, balls per wicket, boundaries conceded,
+dot %. A check is a *big factor* when it moved the explanatory way by more than its threshold. Real match
+reports and innings are cited.
 
-* **quantify**: impact against a clean baseline, plus a monthly series (SQL evidence)
-* **scope**: is the change isolated? Compares sibling products/departments with the prior window
-* **hypothesize**: 5 candidate causes per anomaly type (competition, channel loss, FX, billing,
-  churn; campaign, incident, cloud overrun, vendor pricing, headcount)
-* **gather_evidence**: one targeted retrieval per hypothesis, restricted to the anomaly's time window
-* **score_hypotheses**: *exclusive attribution* (each document supports only the hypothesis it
-  matches best) and a *relative gate* (hypotheses far weaker than the leader become "weak"), so
-  red-herring documents don't inflate alternative explanations
-* **synthesize / validate**: a cited narrative, validated sentence by sentence
+**Validation** (`evidence/validator.py`, `evidence/semantic.py`): a sentence is grounded only if it cites
+existing evidence, shares its content, every number appears in that evidence *next to one of the
+sentence's own players/teams*, entities are present (alias-aware), directions agree (rose/fell), negations
+agree ("qualified" vs "did not qualify"), and results aren't reversed ("A beat B" vs "B beat A"). An NLI
+cross-encoder or LLM judge is used on top when available. An **answerability gate** refuses rather than
+answering from loosely related documents.
 
-### Evidence validation (`aegisiq/evidence/validator.py`)
-A claim is **grounded** only if (1) it cites evidence that exists, (2) its content words are covered
-by the cited evidence, and (3) **every number in it appears in the cited evidence**. Numbers are
-unit-normalised, so "USD 1.4 million" matches "1,400,000". This is what catches hallucinated figures.
+**Production**: API keys with roles (viewer/analyst/admin), document access groups, rate limiting,
+request IDs, a JSON-lines query log, background evaluation jobs, embedding cache (incremental re-index),
+PDF/Word/Excel/CSV loaders, MCP server.
 
 ---
 
-## Quick start
+## Run it
 
 ```bash
-pip install -r requirements.txt          # full stack (PyTorch, sentence-transformers, Qdrant, LangGraph…)
-python -m aegisiq.data.seed              # generate the synthetic enterprise dataset
-uvicorn aegisiq.api.main:app --reload    # http://localhost:8000  (UI)  ·  /docs (OpenAPI)
-```
-
-Docker (API + Qdrant + MCP server):
-
-```bash
-docker compose up --build                # UI on :8000, MCP (streamable HTTP) on :8001
-```
-
-MCP (e.g. Claude Desktop `claude_desktop_config.json`):
-
-```json
-{ "mcpServers": { "aegisiq": { "command": "python", "args": ["-m", "aegisiq.mcp_server"], "cwd": "/path/to/aegisiq" } } }
-```
-
-Tests and evaluation:
-
-```bash
+python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate.bat
+pip install -r requirements-lite.txt pytest httpx     # light: built-in search & validation
+python -m aegisiq.data.seed                           # builds data/ from data_raw/ipl_csv.zip (~5 s)
 pytest -q
-python -m aegisiq.evaluation.run_eval --gate --out data/eval_report.json      # easy suite: regression gate
-python -m aegisiq.evaluation.hard_eval --split test --show-failures            # hard suite
-python -m aegisiq.evaluation.hard_eval --split blind                           # blind held-out suite
+uvicorn aegisiq.api.main:app --reload                 # http://localhost:8000
 ```
 
-Authentication (optional; without it the API runs in development mode):
+Full neural stack (Sentence-Transformers embeddings, cross-encoder reranker, NLI validator, Qdrant, LangGraph):
+`pip install -r requirements.txt`. To update the data, download a newer **IPL CSV zip** from
+cricsheet.org/downloads into `data_raw/ipl_csv.zip` and re-run the seed.
+
+Evaluation:
 
 ```bash
-# PowerShell:  $env:AEGIS_API_KEYS='{"k1":{"user":"ada","role":"admin"},"k2":{"user":"vic","role":"viewer","groups":["sales"]}}'
-export AEGIS_API_KEYS='{"k1":{"user":"ada","role":"admin"},"k2":{"user":"vic","role":"viewer","groups":["sales"]}}'
-curl -H "X-API-Key: k2" -X POST localhost:8000/query -H "Content-Type: application/json" -d '{"question":"What is Project Lantern?"}'
+python -m aegisiq.evaluation.run_eval --gate            # 172 generated cases (regression gate)
+python -m aegisiq.evaluation.hard_eval --split test     # hand-written hard cases
+python -m aegisiq.evaluation.hard_eval --split blind    # blind cases: never tuned against
 ```
-Roles: `viewer` (ask, investigate, read permitted documents) < `analyst` (+ metrics, SQL, stats) < `admin`
-(+ ingest, evaluation jobs, all documents). Documents carry `access` groups (front matter or `.meta.json`).
 
-### Graceful degradation
-Every heavy dependency has a drop-in fallback, so the system runs (and CI tests) anywhere:
+### Deploy free on Render
+- **Language:** Python 3
+- **Build command:** `pip install -r requirements-lite.txt && python -m aegisiq.data.seed`
+- **Start command:** `uvicorn aegisiq.api.main:app --host 0.0.0.0 --port $PORT`
+- **Environment:** `PYTHON_VERSION=3.12.10`, and optionally `AEGIS_API_KEYS` (see below)
 
-| Component | Production | Fallback (auto) |
+### Authentication (optional)
+```bash
+export AEGIS_API_KEYS='{"admin-secret":{"user":"me","role":"admin"},"friends-key":{"user":"friends","role":"viewer"}}'
+```
+Without keys the API runs in development mode (everyone is admin). Documents can carry `access` groups.
+
+### MCP
+`python -m aegisiq.mcp_server` exposes `ask_question`, `ipl_stats`, `search_documents`, `list_anomalies`,
+`investigate_anomaly` and `run_sql` (read-only) to Claude Desktop and other MCP clients.
+
+---
+
+## Results
+
+See [`docs/EVALUATION.md`](docs/EVALUATION.md). In short:
+
+| Suite | Cases | Score |
 |---|---|---|
-| Embeddings | `sentence-transformers/all-MiniLM-L6-v2` (PyTorch) | Signed feature-hashing embedder |
-| Vector DB | Qdrant (server or embedded) | NumPy in-memory store |
-| Orchestration | LangGraph `StateGraph` | API-compatible built-in `StateGraph` |
-| Synthesis | Any LangChain chat model + validation gate | Deterministic extractive synthesizer |
-
-`GET /health` reports which backends are active.
-
----
-
-## API
-
-| Method | Path | Description |
-|---|---|---|
-| GET | `/health` | Status and active backends (no auth) |
-| GET | `/me` | Caller's user, role, groups |
-| POST | `/query` | `{"question": "..."}` → answer, evidence, claim validation, confidence, trace |
-| GET | `/anomalies` | Detected revenue declines and expense spikes |
-| POST | `/investigate/{anomaly_id}` | Full investigation report |
-| GET | `/documents/{doc_id}` | Source document |
-| GET | `/metrics/{metric}` | `revenue · expenses · units · gross_margin` with filters and `group_by` |
-| POST | `/sql` | Read-only SQL (writes, DDL and PRAGMA are blocked by a SQLite authorizer) |
-| POST | `/evaluate` | Start a background evaluation job (`{"suite": "standard"\|"hard", "split": ...}`) |
-| GET | `/evaluate/{job_id}` | Job status and results |
-| GET | `/stats` | Query counts, abstention rate, latency |
-| POST | `/ingest` | Re-index documents (incremental: only changed chunks are re-embedded) |
-
----
-
-## Data and evaluation
-
-`python -m aegisiq.data.seed` deterministically generates a fictional company ("Helix Dynamics"):
-
-* **SQLite**: 24 months × 4 regions × 4 products (revenue, units, COGS) and × 5 departments (expenses)
-* **208 documents**: QBRs, budget reviews, policies, release notes, contracts, case studies, incident
-  reports, HR and strategy memos. Includes deliberate red herrings (e.g. "vendor price uplift",
-  "open roles filled").
-* **5 planted anomalies**, each explained by 2–3 documents: EMEA Cloud Suite decline (competitor
-  pricing plus reseller exit), APAC Marketing spike (campaign), NA Operations spike (flood), LATAM
-  FieldOps decline (FX plus billing migration), NA IT spike (autoscaling misconfiguration)
-* **137 evaluation queries**: 101 retrieval (gold documents and answer keywords), 31 data (gold
-  numbers computed from SQL), 5 investigations (gold root causes)
-
-Results (lightweight fallback backends, deterministic):
-
-| Metric | Score |
-|---|---|
-| Retrieval hit@5 / recall@5 / MRR | 1.00 / 0.99 / 0.98 |
-| Answer keyword accuracy | 1.00 |
-| Data numeric accuracy (±0.5%) / intent accuracy | 1.00 / 1.00 |
-| Anomaly detection recall (no false positives) | 5 / 5 |
-| Root-cause recall | 1.00 |
-| Mean claim grounding | 1.00 |
-| Out-of-scope questions abstained | 6 / 6 in tuning set, 0 false abstentions |
-
-> **Honest caveat:** the benchmark is synthetic and the queries name the same entities the documents
-> use, so near-perfect scores are expected. The suite is mainly a **regression gate** (CI fails if a
-> change drops any metric below its threshold in `THRESHOLDS`). To measure real-world quality, swap
-> in your own documents and labelled questions; the harness is unchanged.
-
----
+| Standard (generated, gold from SQL) | 172 | retrieval hit@5 1.00 · stats accuracy 1.00 · investigations matched & explained 1.00 · grounding 0.98 |
+| Hard, test split | 25 | 1.00 (tuned against, so not a fair number) |
+| **Blind (never tuned against)** | 37 | **0.84 overall** · 0 wrong refusals · out-of-scope refused 6/6 · validation 3/6 |
 
 ## Project layout
-
 ```
 aegisiq/
-  config.py               settings (env prefix AEGIS_)
-  schemas.py              Pydantic models: Evidence, Claim, Anomaly, Hypothesis, reports…
-  text.py                 tokenising, light stemming, unit-aware number extraction
-  data/                   catalog, SQLite access layer (+ read-only authorizer), synthetic seed generator
-  ingestion/loader.py     front-matter parsing, paragraph-aware chunking
-  retrieval/              embeddings (ST / hashing), vector store (Qdrant / memory), hybrid retriever
-  analytics/anomaly.py    robust anomaly detection with clean-history baselines
-  agents/                 NLU, tools (+ LangChain adapters), synthesis, LangGraph workflows
-  evidence/               claim validator, answerability gate
-  evaluation/run_eval.py  metrics + quality gate
-  api/                    FastAPI app + static web UI
-  mcp_server.py           MCP tools (works with mcp SDK v1 and v2)
-  service.py              composition root
-tests/                    130+ tests: data, retrieval, NLU, analytics, anomalies, validation, investigations,
-                          workflows, API (auth/ACL/rate limits/jobs), MCP, eval gates
-docs/IMPROVEMENTS.md      v2 changes, hard/blind evaluation, before/after results, remaining limitations
+  data/          catalog (teams, venues, names, nicknames), loader, SQLite layer, document generator, seed
+  analytics/     stats engine, season anomaly detector
+  agents/        NLU, tools, synthesis, LangGraph workflows (questions, investigations), text-to-SQL
+  retrieval/     embeddings, vector store, hybrid retriever, reranker, cricket glossary
+  evidence/      lexical + semantic validator, answerability gate
+  evaluation/    generated cases, hard + blind suites, runners
+  api/           FastAPI app, security, web UI
+  mcp_server.py
+data_raw/        Cricsheet IPL CSV zip + licence
+tests/           ~120 tests (data, docs, NLU, analytics, anomalies, investigations, validation, retrieval,
+                 workflows, API auth/ACL/limits, MCP, evaluation gates)
 ```
-
-## Resume bullets → implementation
-
-| Claim | Where |
-|---|---|
-| Agentic platform combining document RAG and structured-data analysis; 200+ docs, 100+ queries | `agents/graph.py`, `retrieval/`, `data/`; 208 docs and 137 eval queries |
-| Investigation workflows that turn anomalies into evidence-grounded analysis | `analytics/anomaly.py`, `agents/investigation.py` |
-| Retrieval, tool invocation, stateful agent workflows, evidence validation, deterministic eval, API | `retrieval/retriever.py`, `agents/tools.py`, `agents/graph.py`, `evidence/`, `evaluation/`, `api/main.py`, `mcp_server.py` |
-| Automated tests for retrieval quality, grounding, workflow behaviour, API reliability | `tests/` and `.github/workflows/ci.yml` (lite plus full-stack matrix) |

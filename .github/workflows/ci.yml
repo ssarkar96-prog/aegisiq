@@ -12,7 +12,7 @@ jobs:
         with: { python-version: "3.11" }
       - name: Install (lite = no torch/qdrant, exercises fallbacks)
         if: matrix.profile == 'lite'
-        run: pip install pydantic numpy fastapi httpx pytest mcp
+        run: pip install -r requirements-lite.txt httpx pytest mcp pypdf python-docx openpyxl reportlab
       - name: Install (full stack)
         if: matrix.profile == 'full'
         run: |

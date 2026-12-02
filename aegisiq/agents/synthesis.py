@@ -9,6 +9,7 @@ the evidence validator, and ungrounded claims are stripped (see ``graph.py``).
 from __future__ import annotations
 
 import logging
+import re
 
 from aegisiq.schemas import Evidence, EvidenceSource
 from aegisiq.retrieval.glossary import expand_query
@@ -43,6 +44,8 @@ class ExtractiveSynthesizer:
         dominates and incidental keyword hits in lower-ranked documents are filtered by the cutoff.
         """
         q = {t for t in stems(expand_query(question)) if t not in FILLER}
+        words = re.findall(r"[a-z0-9]+", expand_query(question).lower())
+        phrases = {" ".join(words[i:i + 3]) for i in range(len(words) - 2)}
         scored: list[tuple[float, str, Evidence]] = []
         for rank, ev in enumerate(sorted(evidence, key=lambda e: -e.score)):
             weight = 1.0 / (1 + rank)
@@ -51,7 +54,9 @@ class ExtractiveSynthesizer:
                 overlap = sum(1 for t in q if fuzzy_in(t, sent_terms))
                 if overlap < self.min_overlap:
                     continue
-                scored.append((weight * (1 + overlap) + 0.1 / (1 + pos), sent, ev))
+                low = " ".join(re.findall(r"[a-z0-9]+", sent.lower()))
+                phrase_bonus = 3 * sum(1 for p in phrases if p in low)  # exact phrases from the question
+                scored.append((weight * (1 + overlap + phrase_bonus) + 0.1 / (1 + pos), sent, ev))
         scored.sort(key=lambda x: -x[0])
         return scored
 
@@ -74,6 +79,12 @@ class ExtractiveSynthesizer:
                 seen.add(sent.lower())
                 picked.append((sent, ev))
 
+        docs = [e for e in evidence if e.source == EvidenceSource.DOCUMENT]
+        if docs:  # a document's first sentence is its headline (the result, the finish, the career span)
+            top_doc = max(docs, key=lambda e: e.score)
+            lead = split_sentences(top_doc.text)
+            if lead:
+                take(lead[0], top_doc)
         for i, (score, sent, ev) in enumerate(ranked):
             if score < cutoff:
                 break

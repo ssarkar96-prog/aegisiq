@@ -4,9 +4,11 @@ Word overlap alone accepts claims that reuse the right words with the wrong mean
 that passes the lexical check is additionally checked against the evidence sentence it aligns with:
 
   * entity consistency — every region/product/department/proper noun in the claim must be
-    mentioned (alias-aware) by the cited evidence (catches "EMEA" vs "APAC" swaps),
+    mentioned (alias-aware) by the cited evidence (catches "Wankhede" vs "Eden Gardens" swaps),
   * direction consistency — "rose" vs "fell", "appreciated" vs "depreciated", "fell" vs "remained stable",
-  * polarity — a negation present on one side only ("will be renewed" vs "will not be renewed"),
+  * polarity — a negation on one side only ("qualified" vs "did not qualify"),
+  * result order — "A beat B" must not be "B beat A" in the evidence,
+  * number binding — each number must appear next to one of the claim's own players/teams,
   * optional entailment model — an NLI cross-encoder (``cross-encoder/nli-deberta-v3-xsmall``) or
     an LLM judge must not find the claim contradicted / unsupported.
 
@@ -21,7 +23,7 @@ import re
 from typing import Protocol
 
 from aegisiq.config import Settings
-from aegisiq.data.catalog import CASE_SENSITIVE_ALIASES, DEPARTMENT_ALIASES, PRODUCT_ALIASES, REGION_ALIASES
+from aegisiq.data.catalog import CASE_SENSITIVE_ALIASES, entity_aliases
 from aegisiq.evidence.validator import CITATION, validate_answer
 from aegisiq.retrieval.rerank import fuzzy_in
 from aegisiq.schemas import Evidence, ValidationReport
@@ -37,7 +39,7 @@ DOWN = {"fell", "fall", "falls", "falling", "declined", "decline", "declines", "
         "depreciated", "depreciate", "below", "down", "shrank", "shrink", "lost", "plunged", "slumped", "weaker"}
 STEADY = {"stable", "flat", "unchanged", "steady", "remained", "maintained", "held"}
 NEGATIONS = {"not", "no", "never", "none", "without", "cannot", "neither", "nor"}
-ALIASES = {**REGION_ALIASES, **PRODUCT_ALIASES, **DEPARTMENT_ALIASES}
+ALIASES = entity_aliases()
 _CAP = re.compile(r"(?<![\w&-])([A-Z][A-Za-z0-9&\-]*)")
 
 
@@ -66,7 +68,7 @@ def claim_entities(claim: str) -> list[str]:
     starts = {0} | {m.end() for m in re.finditer(r"[:.;]\s+", claim)}
     for m in _CAP.finditer(claim):
         w = m.group(1)
-        if m.start() in starts or w.lower() in STOPWORDS or w.upper() in ("USD", "Q1", "Q2", "Q3", "Q4", "H1", "H2"):
+        if m.start() in starts or w.lower() in STOPWORDS or w.upper() in ("USD", "IPL", "SQL", "DLS", "NRR"):
             continue
         if w not in out and not any(w.lower() in e.lower() for e in out):
             out.append(w)
@@ -86,7 +88,7 @@ def _direction(tokens: set[str]) -> set[str]:
 
 _CONTEXT_WORDS = {w for a in ALIASES for w in stems(a)} | {w for c in ALIASES.values() for w in stems(c)} | {
     "q1", "q2", "q3", "q4", "h1", "h2", "january", "february", "march", "april", "may", "june", "july", "august",
-    "september", "october", "november", "december", "quarter", "month", "year"}
+    "september", "october", "november", "december", "quarter", "month", "year", "ipl", "season"}
 
 
 def _is_context(term: str) -> bool:
@@ -126,11 +128,43 @@ def consistency(claim: str, evidence: list[Evidence]) -> str | None:
     cd, sd = _direction(ct), _direction(st)
     if cd and sd and not (cd & sd):
         return f"direction conflict: claim {sorted(cd)} vs evidence {sorted(sd)}"
-    c_neg = bool(ct & NEGATIONS) or "n't" in claim.lower()
-    s_neg = bool(st & NEGATIONS) or "n't" in sentence.lower()
-    if c_neg != s_neg:
+    if _negated_overlap(claim, sentence) or _negated_overlap(sentence, claim):
         return "polarity conflict: negation on one side only"
+    # "A beat B": the evidence must have the same winner and loser, in that order
+    m = re.search(r"([A-Z][\w ]+?) (?:beat|defeated) ([A-Z][\w ]+?)(?= by| in|[.,]|$)", claim)
+    if m:
+        a, b = m.group(1).strip(), m.group(2).strip()
+        pattern = rf"{re.escape(a)}[\w ]*? (?:beat|defeated) {re.escape(b)}"
+        if not any(re.search(pattern, e.text) for e in evidence) and any(
+                re.search(rf"{re.escape(b)} (?:beat|defeated) {re.escape(a)}", e.text) for e in evidence):
+            return f"result reversed: the evidence says {b} beat {a}"
+    # every number must sit in an evidence sentence that also names one of the claim's entities
+    known = set(ALIASES.values()) | {c for c in ALIASES} | set(CASE_SENSITIVE_ALIASES.values())
+    ents = [e for e in claim_entities(claim) if e in known or e.lower() in ALIASES]
+    if ents:
+        for n in _claim_numbers(claim):
+            hits = [x for ev in evidence for x in split_sentences(ev.text) if n in _claim_numbers(x)]
+            if hits and not any(any(mentioned(e, h.lower()) for e in ents) for h in hits):
+                return f"number {n} belongs to someone else in the evidence"
     return None
+
+
+def _claim_numbers(text: str) -> set[str]:
+    return set(re.findall(r"(?<![\w.])\d+(?:\.\d+)?(?![\w])", re.sub(r"\b(19|20)\d{2}(-\d{2}){0,2}\b", " ", text)))
+
+
+def _negated_overlap(a: str, b: str) -> bool:
+    """True when ``a`` negates something that ``b`` states positively (content words within 3 tokens
+    after the negation are shared with ``b`` and ``b`` doesn't negate them)."""
+    ta = tokenize(a)
+    b_stems = stems(b)
+    b_neg = bool(set(tokenize(b)) & NEGATIONS) or "n't" in b.lower()
+    for i, t in enumerate(ta):
+        if t in NEGATIONS:
+            scope = stems(" ".join(ta[i + 1:i + 4]))
+            if any(fuzzy_in(x, b_stems) for x in scope) and not b_neg:
+                return True
+    return False
 
 
 # --------------------------------------------------------------------------- entailment backends

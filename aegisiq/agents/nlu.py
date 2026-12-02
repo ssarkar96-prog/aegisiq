@@ -1,11 +1,9 @@
-"""Query understanding: typo correction, entity resolution, period parsing (absolute, ranges and
-relative), analytical-operation detection and intent classification.
+"""Question understanding for IPL: entity resolution, seasons, metrics, operation and intent.
 
-Relative dates ("last quarter", "YTD", "past 6 months", "last year") are anchored to a
-*reference month* — by default the latest month present in the data, treated as "now".
-
-The rule-based ``QueryParser`` is the default and needs no model. ``LLMQueryParser`` (optional)
-asks a LangChain chat model for the same ``QueryEntities`` structure and falls back to the rules.
+Players are resolved from full names ("Virat Kohli"), nicknames ("Thala", "Hitman", "SKY"),
+Cricsheet names ("V Kohli") and surnames ("Kohli", "Bumrah"). An ambiguous surname
+("Sharma") resolves to the most-capped player and the assumption is recorded so the answer can
+say so. Relative seasons ("last season", "since 2020") anchor on the latest season in the data.
 """
 
 from __future__ import annotations
@@ -14,266 +12,303 @@ import difflib
 import logging
 import re
 
-from aegisiq.data.catalog import (CASE_SENSITIVE_ALIASES, DEPARTMENT_ALIASES, DEPARTMENTS, METRIC_SYNONYMS,
-                                  PRODUCT_ALIASES, PRODUCTS, REGION_ALIASES, REGIONS)
+from aegisiq.data.catalog import (CASE_SENSITIVE_NICKNAMES, CASE_SENSITIVE_TEAM_CODES, PLAYER_FULL_NAMES,
+                                  PLAYER_NICKNAMES, TEAM_ALIASES, TEAMS, VENUE_ALIASES)
+from aegisiq.data.names import display
 from aegisiq.schemas import Intent, QueryEntities
 from aegisiq.text import STOPWORDS
 
 log = logging.getLogger(__name__)
-
-MONTH_NAMES = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
-               "november", "december"]
-MONTHS = {m: i + 1 for i, m in enumerate(MONTH_NAMES)}
-MONTHS.update({m[:3]: i + 1 for i, m in enumerate(MONTH_NAMES)})
-MONTHS["sept"] = 9
-_MONTH_RE = "|".join(sorted(MONTHS, key=len, reverse=True))
-SEASONS = {"spring": (3, 5), "summer": (6, 8), "autumn": (9, 11), "fall": (9, 11)}
-
-WHY = re.compile(r"\b(why|explain|what caused|what drove|root cause|investigate|reason for|reasons for|"
-                 r"what explains|what'?s behind|what is behind|cause of)\b", re.I)
-CHANGE = re.compile(r"\b(drop(ped)?|fall|fell|falling|declin\w*|spike[sd]?|jump(ed)?|surge[sd]?|plunge[sd]?|dip(ped)?|"
-                    r"unusual|odd|strange|anomal\w*|problem|issue|slump\w*|tank(ed)?)\b", re.I)
-EVENT_OPENERS = re.compile(r"^\s*(did|was|were|is|has|have|something|anything)\b|\bwhat happened\b", re.I)
-DATA_VERB = re.compile(r"\b(how much|how many|what (was|were|is|are) (the |our )?(total|gross|net|overall)?|"
-                       r"total|sum|show me|compare|list|what did \S+(?: \S+)? (spend|sell|earn|make|generate|bring in))\b",
-                       re.I)
-WH_START = re.compile(r"^\s*(what|which|who|when|where|why|how|did|does|do|is|are|was|were|can|could|should)\b", re.I)
-GROUP_WORDS = {"region": "region", "regions": "region", "product": "product", "products": "product",
-               "product line": "product", "product lines": "product", "department": "department",
-               "departments": "department", "team": "department", "teams": "department"}
-
 _WORD = re.compile(r"[A-Za-z][A-Za-z0-9&\-']*")
 
+# ---------------------------------------------------------------------------- vocabularies
+METRICS: list[tuple[str, re.Pattern]] = [  # first match wins
+    ("player_of_match", re.compile(r"\b(player|man) of the match\b|\bpotm\b|\bmotm\b|\bpom\b", re.I)),
+    ("best_bowling", re.compile(r"\bbest (bowling|figures)\b|\bbowling figures\b", re.I)),
+    ("highest_score", re.compile(r"\b(highest|best|top|biggest) (individual )?(score|knock|innings)\b|\bhighest score\b", re.I)),
+    ("team_total", re.compile(r"\b(highest|biggest|lowest|largest) (team )?totals?\b|\bteam totals?\b", re.I)),
+    ("bowling_average", re.compile(r"\bbowling average\b", re.I)),
+    ("strike_rate", re.compile(r"\bstrike[- ]?rate\b|\bsr\b", re.I)),
+    ("economy", re.compile(r"\becon(omy|omical)?\b|\beconomy rate\b", re.I)),
+    ("average", re.compile(r"\baverage\b|\bavg\b", re.I)),
+    ("hundreds", re.compile(r"\b(hundreds|centuries|century|tons?|100s)\b", re.I)),
+    ("fifties", re.compile(r"\b(fifties|half[- ]centuries|half[- ]century|50s)\b", re.I)),
+    ("sixes", re.compile(r"\b(sixes|six|6s|maximums)\b", re.I)),
+    ("fours", re.compile(r"\b(fours|4s|boundaries)\b", re.I)),
+    ("dots", re.compile(r"\bdot(s| balls?)\b", re.I)),
+    ("win_pct", re.compile(r"\bwin(ning)? (rate|percentage|%)|\bsuccess rate\b", re.I)),
+    ("points", re.compile(r"\bpoints\b", re.I)),
+    ("position", re.compile(r"\b(finish(ed)?|position|standing|place[d]?)\b", re.I)),
+    ("wickets", re.compile(r"\b(wickets?|wkts?|scalps|took)\b", re.I)),
+    ("runs", re.compile(r"\b(runs|scored|score|scoring|orange cap)\b", re.I)),
+    ("losses", re.compile(r"\b(lost|losses|lose|defeats?)\b", re.I)),
+    ("wins", re.compile(r"\b(won|wins|win|victories|beat|beaten)\b", re.I)),
+    ("matches", re.compile(r"\b(matches|games|appearances|played)\b", re.I)),
+]
+LOWER_IS_BETTER = {"economy", "bowling_average"}
+TEAM_ONLY = {"wins", "losses", "win_pct", "points", "position", "team_total"}
 
-def _ym(y: int, m: int) -> str:
-    while m <= 0:
-        y, m = y - 1, m + 12
-    while m > 12:
-        y, m = y + 1, m - 12
-    return f"{y}-{m:02d}"
+WHY = re.compile(r"\b(why|explain|what went (wrong|right|well|badly)|what happened to|reason|how come|what caused|"
+                 r"what made|secret behind|what'?s behind|what changed|how did .{2,40} (turn it around|bounce back|improve))\b",
+                 re.I)
+# things the scorecards can't answer: refuse instead of answering something nearby
+OUT_OF_SCOPE = re.compile(r"\b(captain\w*|coach\w*|owner\w*|salar\w*|auction\w*|sold for|price|paid|retain\w*|"
+                          r"injur\w*|fitness|weather|forecast|tomorrow|today|tonight|will win|will be|going to win|"
+                          r"predict\w*|odds|betting|tickets?|net worth|girlfriend|wife|married|world cup|test cricket|"
+                          r"test match\w*|odi\b|t20i)\b", re.I)
+FORM = re.compile(r"\b(struggl\w*|badly|poor(ly)?|worst|collaps\w*|declin\w*|slump\w*|flop\w*|fail\w*|disaster\w*|"
+                  r"terrible|awful|well|good|great|brilliant|dominat\w*|so good|best season|form|turnaround|surge)\b", re.I)
+RANK = re.compile(r"\b(most|highest|best|top|topped|leading|lowest|least|fewest|worst|biggest|maximum|minimum|rank\w*|"
+                  r"orange cap|purple cap|bottom|last place|finished last)\b", re.I)
+ASC = re.compile(r"\b(lowest|least|fewest|worst|minimum|bottom|last place|finished last)\b", re.I)
+H2H = re.compile(r"\b(vs\.?|versus|against|head[- ]to[- ]head|h2h)\b", re.I)
+CHAMPION = re.compile(r"\b(won (the )?(ipl|title|trophy|cup|final|season)|champions?|title|titles|trophy|trophies|"
+                      r"runners?[- ]up|winners? of (the )?(ipl|season|final)|who won (ipl|the ipl)|won ipl)\b", re.I)
+CHANGE = re.compile(r"\b(change\w*|compare\w*|compared|improv\w*|differ\w*|vs\.?|versus)\b", re.I)
+GROUP_TEAM = re.compile(r"\b(which|what) (team|franchise|side)s?\b|\bteams?\b.*\b(most|highest|best|lowest)\b|"
+                        r"\b(most|highest|best|lowest)\b.*\bteams?\b", re.I)
+# words that look like surnames or names but are ordinary words in questions
+COMMON = {"head", "best", "short", "hope", "stone", "smith", "will", "rain", "rana", "king", "kings", "royal", "super",
+          "giants", "capitals", "indians", "titans", "riders", "knight", "warriors", "chargers", "lions", "royals",
+          "final", "season", "match", "team", "runs", "wickets", "player", "playoffs", "orange", "purple", "cap",
+          "the", "most", "highest", "ever", "who", "what", "which", "how", "many", "much", "ipl", "did", "has",
+          "have", "score", "runs", "six", "sixes", "four", "fours", "economy", "rate", "strike", "average", "career",
+          "best", "top", "win", "won", "lost", "game", "games", "year", "years", "against", "between", "last",
+          "first", "second", "third", "high", "low", "time", "all", "tell", "about", "show", "compare", "why",
+          "virat", "rohit", "mahi", "thala", "hitman", "abd", "sky", "kl", "msd", "table", "points", "title", "cup",
+          "decider", "career", "story", "record", "ground", "stadium", "toss", "over", "overs", "ball", "balls"}
 
 
-def _alias_table() -> list[tuple[str, str, str]]:
-    """(alias, canonical, kind) sorted longest-first so multi-word aliases win."""
-    rows = []
-    for kind, canon, aliases in (("region", REGIONS, REGION_ALIASES), ("product", PRODUCTS, PRODUCT_ALIASES),
-                                 ("department", DEPARTMENTS, DEPARTMENT_ALIASES)):
-        for c in canon:
-            if c != "IT":
-                rows.append((c.lower(), c, kind))
-        for a, c in aliases.items():
-            if a != "it":
-                rows.append((a, c, kind))
-    return sorted(set(rows), key=lambda r: -len(r[0]))
+def _seasons(text: str, latest: int) -> list[tuple[int, int]]:
+    """Season ranges mentioned, in order. Anchors relative phrases on ``latest``."""
+    t = text.lower()
+    spans: list[tuple[int, int, tuple[int, int]]] = []
 
+    def add(m: re.Match, rng: tuple[int, int]):
+        if not any(m.start() < e and s < m.end() for s, e, _ in spans):
+            spans.append((m.start(), m.end(), rng))
 
-ALIASES = _alias_table()
-CORRECTION_TARGETS = sorted({w for a, _, _ in ALIASES for w in a.split() if len(w) >= 4}
-                            | {w for syns in METRIC_SYNONYMS.values() for s in syns for w in s.split() if len(w) >= 4}
-                            | {"quarter", "year-over-year", "percentage", "highest", "lowest", "region", "product",
-                               "department", "months"})
+    for m in re.finditer(r"\b(?:between|from)\s+(20\d{2})\s+(?:and|to|till|until)\s+(20\d{2})\b(?!\s*(?:vs|versus))", t):
+        if CHANGE.search(t) and m.group(0).startswith("from"):
+            continue  # "from 2016 to 2017" in a comparison = two periods, handled below
+        add(m, (int(m.group(1)), int(m.group(2))))
+    for m in re.finditer(r"\b(20\d{2})\s*[-–]\s*(20\d{2}|\d{2})\b", t):
+        end = m.group(2)
+        add(m, (int(m.group(1)), int(end) if len(end) == 4 else 2000 + int(end)))
+    for m in re.finditer(r"\bsince\s+(20\d{2})\b", t):
+        add(m, (int(m.group(1)), latest))
+    for m in re.finditer(r"\b(last|latest|this|current|most recent)\s+(season|year|ipl|edition)\b", t):
+        add(m, (latest, latest))
+    for m in re.finditer(r"\b(previous|the season before)\s+(season|year)\b", t):
+        add(m, (latest - 1, latest - 1))
+    for m in re.finditer(r"\blast\s+(\d|two|three|five)\s+(seasons|years)\b", t):
+        n = {"two": 2, "three": 3, "five": 5}.get(m.group(1)) or int(m.group(1))
+        add(m, (latest - n + 1, latest))
+    for m in re.finditer(r"\b(?:ipl\s*)?(20\d{2})\b", t):
+        y = int(m.group(1))
+        add(m, (y, y))
+    for m in re.finditer(r"\bipl\s*'?(\d{2})\b", t):
+        add(m, (2000 + int(m.group(1)), 2000 + int(m.group(1))))
+    return [r for _, _, r in sorted(spans)]
 
 
 class QueryParser:
-    def __init__(self, vocabulary: set[str] | None = None, reference_month: str = "2025-12"):
+    def __init__(self, players: dict[str, int] | None = None, venues: list[str] | None = None,
+                 vocabulary: set[str] | None = None, latest_season: int = 2026):
+        self.activity = players or {}
+        self.venues = venues or []
         self.vocab = {w.lower() for w in (vocabulary or set())}
-        self.ref = reference_month
+        self.latest = latest_season
+        self._index()
 
-    # ------------------------------------------------------------------ typo correction
-    def correct(self, question: str) -> tuple[str, dict[str, str]]:
+    # ------------------------------------------------------------------ indexes
+    def _index(self) -> None:
+        known = set(self.activity)
+        self.full = {k.lower(): v for k, v in PLAYER_FULL_NAMES.items() if not known or v in known}
+        self.nick = {k: v for k, v in PLAYER_NICKNAMES.items() if not known or v in known}
+        self.cs_names = {p.lower(): p for p in known}
+        self.surnames: dict[str, list[str]] = {}
+        for p in known:
+            parts = p.split()
+            for token in {parts[-1].lower()} | ({" ".join(parts[-2:]).lower()} if len(parts) > 2 else set()):
+                self.surnames.setdefault(token, []).append(p)
+        for full, cs in self.full.items():  # first names / surnames of curated full names too
+            last = full.split()[-1]
+            if cs not in self.surnames.get(last, []):
+                self.surnames.setdefault(last, []).append(cs)
+        for k in self.surnames:
+            self.surnames[k].sort(key=lambda p: -self.activity.get(p, 0))
+        famous = sorted(self.activity, key=lambda p: -self.activity[p])[:250]
+        self.famous_surnames = sorted({p.split()[-1].lower() for p in famous if len(p.split()[-1]) >= 4}
+                                      | {f.split()[-1] for f in self.full})
+        self.correction_targets = sorted({w for k in list(self.full) + list(TEAM_ALIASES) for w in k.split()
+                                          if len(w) >= 5} | {"wickets", "sixes", "centuries", "economy", "average",
+                                                              "strike", "season", "matches", "highest"})
+
+    # ------------------------------------------------------------------ typos
+    def correct(self, q: str) -> tuple[str, dict[str, str]]:
         fixes: dict[str, str] = {}
 
         def fix(m: re.Match) -> str:
             w = m.group(0)
             lw = w.lower()
-            if (len(lw) < 5 or "'" in lw or lw in STOPWORDS or lw in self.vocab or lw in CORRECTION_TARGETS
-                    or lw.rstrip("s") in CORRECTION_TARGETS or lw in MONTHS):
+            if (len(lw) < 5 or "'" in lw or lw in STOPWORDS or lw in self.vocab or lw in self.correction_targets
+                    or lw in self.surnames or lw in COMMON):
                 return w
-            match = difflib.get_close_matches(lw, CORRECTION_TARGETS, n=1, cutoff=0.84)
-            if not match:
+            hit = difflib.get_close_matches(lw, self.correction_targets, n=1, cutoff=0.84)
+            if not hit:  # swapped letters ("kholi" -> "kohli") among well-known surnames
+                hit = [t for t in self.famous_surnames if len(t) == len(lw) and sorted(t) == sorted(lw)
+                       and sum(a != b for a, b in zip(t, lw)) <= 2][:1]
+            if not hit:
                 return w
-            fixes[w] = match[0]
-            return match[0] if w.islower() else match[0].title()
+            fixes[w] = hit[0]
+            return hit[0].title() if w[0].isupper() else hit[0]
 
-        return _WORD.sub(fix, question), fixes
+        return _WORD.sub(fix, q), fixes
 
     # ------------------------------------------------------------------ entities
-    def entities(self, q: str) -> tuple[dict[str, list[str]], set[str]]:
-        found: dict[str, list[str]] = {"region": [], "product": [], "department": []}
+    def _claim(self, taken: list[bool], m: re.Match) -> bool:
+        if any(taken[m.start():m.end()]):
+            return False
+        for i in range(m.start(), m.end()):
+            taken[i] = True
+        return True
+
+    def entities(self, q: str) -> tuple[dict[str, list[str]], list[str], set[str]]:
+        found = {"players": [], "teams": [], "venues": []}
+        assumptions: list[str] = []
+        lowered = q.lower()
+        taken = [False] * len(q)
         covered: set[str] = set()
-        lowered = q.lower()
-        taken = [False] * len(lowered)
-        for alias, canon, kind in ALIASES:
-            for m in re.finditer(rf"(?<![\w&]){re.escape(alias)}(?![\w&])", lowered):
-                if any(taken[m.start():m.end()]):
-                    continue
-                if kind == "department" and canon == "Sales" and alias == "sales":
-                    continue  # bare "sales" is revenue language; see metric()
-                for i in range(m.start(), m.end()):
-                    taken[i] = True
-                if canon not in found[kind]:
-                    found[kind].append(canon)
-                covered.update(alias.split())
-        for alias, canon in CASE_SENSITIVE_ALIASES.items():
-            if re.search(rf"(?<![\w&]){alias}(?![\w&])", q):
-                kind = "department" if canon in DEPARTMENTS else "region"
-                if canon not in found[kind]:
-                    found[kind].append(canon)
-                covered.add(alias.lower())
-        # "Sales" as a department only in spend context
-        if re.search(r"\b(sales (team|department|dept|org\w*|expenses?|costs?|spend\w*)|spen[dt]\w* on sales)\b",
-                     lowered):
-            if "Sales" not in found["department"]:
-                found["department"].append("Sales")
-            covered.add("sales")
-        return found, covered
 
+        def add(kind: str, value: str, words: str):
+            if value not in found[kind]:
+                found[kind].append(value)
+            for w in _WORD.findall(words):
+                covered.update({w.lower(), w.lower().removesuffix("'s").rstrip("'")})
+
+        # venues ("at Wankhede", "in Chepauk")
+        for alias, canon in sorted(VENUE_ALIASES.items(), key=lambda kv: -len(kv[0])):
+            for m in re.finditer(rf"(?<![\w]){re.escape(alias)}(?![\w])", lowered):
+                if self._claim(taken, m):
+                    add("venues", canon, alias)
+        for v in self.venues:
+            base = v.split(",")[0].split("(")[0].strip().lower()
+            for m in re.finditer(rf"(?<![\w]){re.escape(base)}(?![\w])", lowered):
+                if self._claim(taken, m):
+                    add("venues", v, base)
+        # players: case-sensitive nicknames, full names, nicknames, Cricsheet names
+        for alias, cs in CASE_SENSITIVE_NICKNAMES.items():
+            for m in re.finditer(rf"(?<![\w]){re.escape(alias)}(?![\w])", q):
+                if cs in self.activity and self._claim(taken, m):
+                    add("players", cs, alias)
+        for table in (self.full, self.cs_names, self.nick):
+            for alias, cs in sorted(table.items(), key=lambda kv: -len(kv[0])):
+                for m in re.finditer(rf"(?<![\w]){re.escape(alias)}(?![\w])", lowered):
+                    if self._claim(taken, m):
+                        add("players", cs, alias)
+        # teams
+        for alias, canon in sorted({**TEAM_ALIASES, **{t.lower(): t for t in TEAMS}}.items(), key=lambda kv: -len(kv[0])):
+            for m in re.finditer(rf"(?<![\w]){re.escape(alias)}(?![\w])", lowered):
+                if self._claim(taken, m):
+                    add("teams", canon, alias)
+        # surnames (capitalised anywhere; lower-case only when unambiguous and not a common word)
+        for m in _WORD.finditer(q):
+            w, lw = m.group(0), m.group(0).lower().rstrip("'s").removesuffix("'")
+            if any(taken[m.start():m.end()]) or lw in STOPWORDS or lw in COMMON or len(lw) < 3:
+                continue
+            cands = self.surnames.get(lw)
+            if not cands:
+                continue
+            dominant = len(cands) == 1 or self.activity.get(cands[0], 0) >= 4 * self.activity.get(cands[1], 0)
+            if not w[0].isupper() and (not dominant or len(lw) < 5):
+                continue
+            if self._claim(taken, m):
+                add("players", cands[0], w)
+                rival = self.activity.get(cands[1], 0) if len(cands) > 1 else 0
+                if len(cands) > 1 and rival * 4 >= self.activity.get(cands[0], 0):
+                    others = ", ".join(display(c) for c in cands[1:3])
+                    assumptions.append(f"'{w}' taken to mean {display(cands[0])} (also possible: {others})")
+        return found, assumptions, covered
+
+    # ------------------------------------------------------------------ metric / operation
     @staticmethod
-    def metric(q: str) -> str | None:
-        lowered = q.lower()
-        if re.search(r"\bgross margin\b|\bmargins?\b", lowered):
-            return "gross_margin"
-        if re.search(r"\bunits?\b|\bshipped\b|\bship\b", lowered):
-            return "units"
-        spend_ctx = re.search(r"\b(sales (team|department|dept|expenses?|costs?)|spen[dt]\w* on sales)\b", lowered)
-        weak = {"make", "made", "earn", "earned"}
-        hits: dict[str, int] = {}
-        strong: set[str] = set()
-        for metric, words in METRIC_SYNONYMS.items():
-            for w in words:
-                if metric == "revenue" and w == "sales" and spend_ctx:
-                    continue
-                m = re.search(rf"\b{re.escape(w)}\b", lowered)
-                if m:
-                    hits[metric] = min(hits.get(metric, 10 ** 9), m.start())
-                    if w not in weak:
-                        strong.add(metric)
-        if not hits:
-            return None
-        if strong:  # "make"/"made" are weak revenue cues; explicit words win
-            hits = {k: v for k, v in hits.items() if k in strong}
-        return min(hits, key=hits.get)
+    def metric(q: str, has_team: bool, has_player: bool) -> str | None:
+        for name, rx in METRICS:
+            if rx.search(q):
+                if name == "average" and re.search(r"\bbowl", q, re.I):
+                    return "bowling_average"
+                if name in ("wins", "losses") and has_player and not has_team:
+                    continue  # "matches Kohli won" is rarely asked; avoid hijacking player questions
+                return name
+        return None
 
-    # ------------------------------------------------------------------ periods
-    def periods(self, q: str) -> list[tuple[str, str]]:
+    def operation(self, q: str, e: dict, metric: str | None, periods: list) -> tuple[str, str | None, str, int]:
         t = q.lower()
-        ref_y, ref_m = int(self.ref[:4]), int(self.ref[5:])
-        last_complete_year = ref_y if ref_m == 12 else ref_y - 1
-        spans: list[tuple[int, int, tuple[str, str]]] = []
-
-        def add(m: re.Match, period: tuple[str, str]):
-            if not any(m.start() < e and s < m.end() for s, e, _ in spans):
-                spans.append((m.start(), m.end(), period))
-
-        rx = re.compile
-        # explicit ranges first
-        for m in rx(rf"\b(?:between|from)?\s*({_MONTH_RE})\.?\s+(?:and|to|through|until|-)\s+({_MONTH_RE})\.?\s+(20\d{{2}})\b").finditer(t):
-            add(m, (_ym(int(m.group(3)), MONTHS[m.group(1)]), _ym(int(m.group(3)), MONTHS[m.group(2)])))
-        for m in rx(r"\bq([1-4])\s*(?:of\s*)?(?:fy)?\s*(20\d{2})\b").finditer(t):
-            q_, y = int(m.group(1)), int(m.group(2))
-            add(m, (_ym(y, 3 * q_ - 2), _ym(y, 3 * q_)))
-        for m in rx(r"\b(?:h([12])|(first|second) half(?: of)?)\s*(20\d{2})\b").finditer(t):
-            y = int(m.group(3))
-            half = 1 if (m.group(1) == "1" or m.group(2) == "first") else 2
-            add(m, (_ym(y, 1), _ym(y, 6)) if half == 1 else (_ym(y, 7), _ym(y, 12)))
-        for m in rx(r"\b(20\d{2})-(0[1-9]|1[0-2])\b").finditer(t):
-            add(m, (f"{m.group(1)}-{m.group(2)}",) * 2)
-        for m in rx(rf"\b({_MONTH_RE})\.?\s+(20\d{{2}})\b").finditer(t):
-            add(m, (_ym(int(m.group(2)), MONTHS[m.group(1)]),) * 2)
-        for m in rx(r"\b(spring|summer|autumn|fall)\s+(?:of\s+)?(20\d{2})\b").finditer(t):
-            a, b = SEASONS[m.group(1)]
-            add(m, (_ym(int(m.group(2)), a), _ym(int(m.group(2)), b)))
-        for m in rx(r"\b(?:the )?(end|close|late|early|start|beginning|mid)(?: of|-)?\s*(20\d{2}|last year|this year)\b").finditer(t):
-            y = int(m.group(2)) if m.group(2)[0].isdigit() else (last_complete_year if "last" in m.group(2) else ref_y)
-            a, b = {"end": (10, 12), "close": (10, 12), "late": (10, 12), "early": (1, 3), "start": (1, 3),
-                    "beginning": (1, 3), "mid": (5, 8)}[m.group(1)]
-            add(m, (_ym(y, a), _ym(y, b)))
-        # relative expressions anchored on the reference month
-        for m in rx(r"\b(?:last|previous|prior) quarter\b").finditer(t):
-            q_end = ref_m - ref_m % 3 if ref_m % 3 else ref_m  # last *complete* quarter
-            add(m, (_ym(ref_y, q_end - 2), _ym(ref_y, q_end)))
-        for m in rx(r"\b(?:this|current) quarter\b").finditer(t):
-            q_start = ((ref_m - 1) // 3) * 3 + 1
-            add(m, (_ym(ref_y, q_start), self.ref))
-        for m in rx(r"\b(?:ytd|year[- ]to[- ]date|so far this year)\b").finditer(t):
-            add(m, (_ym(ref_y, 1), self.ref))
-        for m in rx(r"\b(?:past|last|previous|trailing)\s+(\d{1,2}|three|six|twelve)\s+months\b").finditer(t):
-            n = {"three": 3, "six": 6, "twelve": 12}.get(m.group(1)) or int(m.group(1))
-            add(m, (_ym(ref_y, ref_m - n + 1), self.ref))
-        for m in rx(r"\blast month\b").finditer(t):
-            add(m, (self.ref, self.ref))
-        for m in rx(r"\blast year\b").finditer(t):
-            add(m, (_ym(last_complete_year, 1), _ym(last_complete_year, 12)))
-        for m in rx(r"\bthis year\b").finditer(t):
-            add(m, (_ym(ref_y, 1), self.ref))
-        for m in rx(r"\b(20\d{2})\b").finditer(t):
-            add(m, (_ym(int(m.group(1)), 1), _ym(int(m.group(1)), 12)))
-        return [p for _, _, p in sorted(spans)]
-
-    # ------------------------------------------------------------------ operations
-    @staticmethod
-    def operation(q: str, n_periods: int) -> tuple[str, str | None, str]:
-        t = q.lower()
-        group = None
-        gm = re.search(r"\b(which|what|rank|top|bottom|by)\s+(?:\d+\s+)?(regions?|products?|product lines?|departments?|teams?)\b", t) \
-            or re.search(r"\b(rank)\s+(?:the\s+)?(regions?|products?|departments?|teams?)\b", t)
-        if gm:
-            group = GROUP_WORDS.get(gm.group(2))
-        order = "asc" if re.search(r"\b(lowest|least|smallest|bottom|worst|weakest|fewest)\b", t) else "desc"
-        if re.search(r"\bgross margin (percentage|percent|%|rate|ratio)\b|\bmargin %|\bmargin percentage\b", t):
-            return "margin_pct", None, order
-        if re.search(r"\b(share|percentage|percent|proportion|portion|fraction) of\b", t):
-            return "share", None, order
-        if re.search(r"\byear[- ]over[- ]year\b|\byoy\b|\bsame (period|quarter|month) last year\b", t):
-            return "yoy", None, order
-        if group and n_periods >= 2 and re.search(r"\b(grew|growth|grow|increase\w*|declin\w*|change\w*)\b", t):
-            return "growth_rank", group, order
-        if group and re.search(r"\b(highest|most|largest|biggest|top|lowest|least|smallest|bottom|best|worst|rank\w*)\b", t):
-            return "rank", group, order
-        if n_periods >= 2 and re.search(r"\b(change\w*|grow\w*|growth|increase\w*|decrease\w*|differ\w*|compare\w*|"
-                                        r"vs\.?|versus|from)\b", t):
-            return "change", None, order
-        return "total", None, order
+        limit = 5
+        if m := re.search(r"\btop\s+(\d{1,2})\b", t):
+            limit = int(m.group(1))
+        order = "asc" if ASC.search(q) else "desc"
+        if metric in LOWER_IS_BETTER and re.search(r"\b(best|most economical|lowest)\b", t):
+            order = "asc"
+        players, teams = e["players"], e["teams"]
+        if CHAMPION.search(q) and not players and metric in (None, "wins", "runs", "matches"):
+            return "champion", None, order, limit
+        if len(teams) >= 2 and not players and (H2H.search(q) or metric in (None, "wins", "matches")):
+            return "head_to_head", None, order, limit
+        if metric and (RANK.search(q) or re.search(r"\bwho (scored|took|hit|has|had)\b", t)) and not (players and len(periods) < 2):
+            rank_by = "team" if (GROUP_TEAM.search(q) or metric in TEAM_ONLY) else "player"
+            if not (players and not re.search(r"\bwho\b|\bwhich\b", t)):
+                return "rank", rank_by, order, limit
+        if len(periods) >= 2 and (players or teams):
+            return "change", None, order, limit
+        if teams and not players and (metric in TEAM_ONLY | {"matches"} or metric is None):
+            return "team_record", None, order, limit
+        return "stat", None, order, limit
 
     # ------------------------------------------------------------------ main
     def parse(self, question: str) -> QueryEntities:
-        corrected, fixes = self.correct(question)
-        found, covered = self.entities(corrected)
-        periods = self.periods(corrected)
-        op, rank_by, order = self.operation(corrected, len(periods))
-        metric = self.metric(corrected)
-        if op in ("margin_pct",):
-            metric = "gross_margin"
-
-        unknown, doc_terms = self._named_terms(corrected, covered)
-        # unresolved spend/revenue subject, e.g. "spend on office plants"
-        m = re.search(r"\bspen[dt]\w* on ([a-z][a-z &\-]+?)(?=\s+(?:in|during|for|over|last|this|since)\b|[?.!]|$)",
-                      corrected.lower())
-        phrase = m.group(1).strip() if m else ""
-        if m and phrase.upper() not in CASE_SENSITIVE_ALIASES and not any(
-                phrase == a or phrase.startswith(a + " ") for a, _, _ in ALIASES):
-            unknown.append(phrase)
-
+        q, fixes = self.correct(question)
+        e, assumptions, covered = self.entities(q)
+        periods = _seasons(q, self.latest)
+        metric = self.metric(q, bool(e["teams"]), bool(e["players"]))
+        if re.search(r"\borange cap\b", q, re.I):
+            metric = "runs"
+        if re.search(r"\bpurple cap\b", q, re.I):
+            metric = "wickets"
+        op, rank_by, order, limit = self.operation(q, e, metric, periods)
+        if op == "rank" and re.search(r"\b(orange|purple) cap\b|\bwho (scored|took|won)\b(?!.*\btop\b)", q, re.I):
+            limit = 5
+        phase = None
+        if re.search(r"\bpower ?play\b|\bfirst six overs\b", q, re.I):
+            phase = "powerplay"
+        elif re.search(r"\bdeath( overs)?\b|\blast (four|five|4|5) overs\b", q, re.I):
+            phase = "death"
+        elif re.search(r"\bmiddle overs\b", q, re.I):
+            phase = "middle"
+        stage = "final" if re.search(r"\bfinals?\b|\b(title )?decider\b|\bsummit clash\b", q, re.I) else ("playoff" if re.search(r"\bplay-?offs?\b", q, re.I) else None)
+        unknown, doc_terms = self._named_terms(q, covered)
+        if m := OUT_OF_SCOPE.search(q):
+            unknown.append(m.group(0))
+        future = [p for p in periods if p[0] > self.latest]
+        if future:
+            unknown.append(f"IPL {future[0][0]} (the data ends with IPL {self.latest})")
         start, end = periods[0] if periods else (None, None)
-        if op in ("change", "growth_rank") and len(periods) >= 2:
-            start, end = periods[-1]  # the later/target period is the headline period
-        return QueryEntities(
-            regions=found["region"], products=found["product"], departments=found["department"],
-            start_month=start, end_month=end if start else None, metric=metric, operation=op, rank_by=rank_by,
-            order=order, periods=[list(p) for p in periods], unknown_terms=unknown, doc_terms=doc_terms,
-            corrections=fixes,
-        )
+        if op == "change" and len(periods) >= 2:
+            start, end = periods[-1]
+        return QueryEntities(players=e["players"], teams=e["teams"], venues=e["venues"], start_season=start,
+                             end_season=end, periods=[list(p) for p in periods], metric=metric, operation=op,
+                             rank_by=rank_by, order=order, limit=limit, phase=phase, stage=stage,
+                             unknown_terms=unknown, doc_terms=doc_terms, corrections=fixes, assumptions=assumptions)
 
     def _named_terms(self, q: str, covered: set[str]) -> tuple[list[str], list[str]]:
-        """Capitalised, non-sentence-initial words that aren't catalog entities, split into terms the
-        corpus knows (document-only names such as "Memphis") and terms nobody knows ("Antarctica")."""
         unknown, doc_terms = [], []
-        words = _WORD.findall(q)
-        generic = {"q1", "q2", "q3", "q4", "h1", "h2", "usd", "fy", "ytd", "helix", "dynamics", "i"}
-        for i, w in enumerate(words):
-            w = w.rstrip("'").removesuffix("'s")
+        generic = {"ipl", "orange", "purple", "cap", "final", "finals", "qualifier", "eliminator", "playoffs", "playoff",
+                   "super", "over", "dls", "i", "t20", "potm", "motm", "pom", "india", "indian", "premier", "league"}
+        for i, m in enumerate(_WORD.finditer(q)):
+            w = m.group(0).rstrip("'").removesuffix("'s")
             lw = w.lower()
-            if i == 0 or lw in STOPWORDS or lw in generic or lw in MONTHS or lw in covered or w in CASE_SENSITIVE_ALIASES:
+            if i == 0 or m.start() == 0 or lw in STOPWORDS or lw in covered or lw in generic or lw in COMMON:
                 continue
             if not (w[0].isupper() or any(c.isupper() for c in w[1:])):
                 continue
@@ -281,46 +316,25 @@ class QueryParser:
         return unknown, doc_terms
 
     def classify(self, question: str, e: QueryEntities) -> Intent:
-        has_scope = bool(e.metric or e.regions or e.products or e.departments)
-        if has_scope and (WHY.search(question) or (CHANGE.search(question) and EVENT_OPENERS.search(question))):
+        scope = bool(e.players or e.teams)
+        if re.search(r"\b20\d{2}-\d{2}-\d{2}\b|\bwhat happened (in|at|during)\b|\btell me about\b|\bcareer\b",
+                     question, re.I) and not WHY.search(question):
+            return Intent.DOCUMENT  # a specific match, or "tell me about": answer from the written reports
+        if scope and (WHY.search(question) or (FORM.search(question) and re.search(
+                r"^\s*(how|did|was|were|is|has)\b|\bwhat happened\b", question, re.I) and not e.metric)):
             return Intent.HYBRID
-        if e.operation != "total" and e.metric:
+        if e.operation in ("rank", "head_to_head", "champion", "change", "team_record") and not e.doc_terms:
             return Intent.DATA
-        if e.metric and not e.doc_terms and (DATA_VERB.search(question) or not WH_START.search(question)):
+        if e.metric and scope and not e.doc_terms:
             return Intent.DATA
+        if scope and not e.doc_terms and (e.start_season or e.players) and re.search(
+                r"\bhow (did|was|has|is)\b|\b(stats|statistics|numbers|record|performance)\b", question, re.I):
+            return Intent.DATA  # season / career summary
         return Intent.DOCUMENT
-
-
-class LLMQueryParser(QueryParser):
-    """Optional: ask an LLM for structured ``QueryEntities``; rule-based parse is the fallback and the
-    rule-based entity/period resolution is kept when the LLM leaves fields empty."""
-
-    def __init__(self, model_id: str, **kw):
-        super().__init__(**kw)
-        from langchain.chat_models import init_chat_model
-
-        self.llm = init_chat_model(model_id, temperature=0).with_structured_output(QueryEntities)
-
-    def parse(self, question: str) -> QueryEntities:
-        base = super().parse(question)
-        try:
-            out: QueryEntities = self.llm.invoke(
-                f"Extract query fields. Regions: {REGIONS}. Products: {PRODUCTS}. Departments: {DEPARTMENTS}. "
-                f"Months are YYYY-MM; treat {self.ref} as the current month. Question: {question}")
-            merged = base.model_copy(update={k: v for k, v in out.model_dump().items() if v not in (None, [], {})})
-            return merged
-        except Exception as exc:  # network, schema, provider errors
-            log.warning("LLM parser failed (%s); using rules", exc)
-            return base
 
 
 # ---------------------------------------------------------------------- backwards-compatible helpers
 _default = QueryParser()
-
-
-def parse_period(text: str, reference_month: str = "2025-12") -> tuple[str | None, str | None]:
-    ps = QueryParser(reference_month=reference_month).periods(text)
-    return ps[0] if ps else (None, None)
 
 
 def extract_entities(question: str) -> QueryEntities:

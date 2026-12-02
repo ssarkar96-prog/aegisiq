@@ -22,12 +22,12 @@ def _text(result):
 
 def test_tools_registered():
     names = {t.name for t in asyncio.run(server.mcp.list_tools())}
-    assert {"ask_question", "search_documents", "query_metric", "list_anomalies", "investigate_anomaly",
+    assert {"ask_question", "search_documents", "ipl_stats", "list_anomalies", "investigate_anomaly",
             "run_sql"} <= names
 
 
 def test_ask_and_sql_guard():
-    out = json.loads(_text(asyncio.run(server.mcp.call_tool("ask_question", {"question": "What is Project Lantern?"}))))
+    out = json.loads(_text(asyncio.run(server.mcp.call_tool("ask_question", {"question": "Who won IPL 2019?"}))))
     assert out["grounding"] == 1.0 and out["evidence"]
-    err = json.loads(_text(asyncio.run(server.mcp.call_tool("run_sql", {"sql": "DROP TABLE revenue"}))))
+    err = json.loads(_text(asyncio.run(server.mcp.call_tool("run_sql", {"sql": "DROP TABLE matches"}))))
     assert "error" in err

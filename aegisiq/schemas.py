@@ -14,9 +14,10 @@ class Document(BaseModel):
     title: str
     doc_type: str
     date: str  # ISO yyyy-mm-dd
-    region: str | None = None
-    product: str | None = None
-    department: str | None = None
+    season: int | None = None
+    teams: list[str] = Field(default_factory=list)
+    players: list[str] = Field(default_factory=list)  # display names of featured players
+    venue: str | None = None
     access: list[str] = Field(default_factory=lambda: ["all"])  # groups allowed to read it
     source_path: str | None = None
     text: str
@@ -70,21 +71,29 @@ class Intent(str, Enum):
     HYBRID = "hybrid"  # "why" questions: data + documents → investigation
 
 
+Metric = Literal["runs", "balls", "strike_rate", "average", "fours", "sixes", "fifties", "hundreds",
+                 "highest_score", "wickets", "economy", "bowling_average", "dots", "best_bowling", "matches",
+                 "wins", "losses", "win_pct", "points", "position", "team_total", "player_of_match"]
+
+
 class QueryEntities(BaseModel):
-    regions: list[str] = Field(default_factory=list)
-    products: list[str] = Field(default_factory=list)
-    departments: list[str] = Field(default_factory=list)
-    start_month: str | None = None
-    end_month: str | None = None
-    metric: Literal["revenue", "expenses", "units", "gross_margin"] | None = None
-    # analytical operation requested (default: a plain total)
-    operation: Literal["total", "change", "yoy", "rank", "share", "growth_rank", "margin_pct"] = "total"
-    rank_by: Literal["region", "product", "department"] | None = None
+    players: list[str] = Field(default_factory=list)  # Cricsheet names
+    teams: list[str] = Field(default_factory=list)
+    venues: list[str] = Field(default_factory=list)
+    start_season: int | None = None
+    end_season: int | None = None
+    periods: list[list[int]] = Field(default_factory=list)  # every season range mentioned, in order
+    metric: Metric | None = None
+    operation: Literal["stat", "rank", "change", "head_to_head", "champion", "team_record"] = "stat"
+    rank_by: Literal["player", "team"] | None = None
     order: Literal["desc", "asc"] = "desc"
-    periods: list[list[str]] = Field(default_factory=list)  # every period mentioned, in order
-    unknown_terms: list[str] = Field(default_factory=list)  # named things we have no data/documents for
-    doc_terms: list[str] = Field(default_factory=list)  # named things that only exist in documents
-    corrections: dict[str, str] = Field(default_factory=dict)  # typo fixes applied
+    limit: int = 5
+    phase: Literal["powerplay", "middle", "death"] | None = None
+    stage: Literal["final", "playoff"] | None = None
+    unknown_terms: list[str] = Field(default_factory=list)  # named things not in the data
+    doc_terms: list[str] = Field(default_factory=list)  # named things only documents mention
+    corrections: dict[str, str] = Field(default_factory=dict)
+    assumptions: list[str] = Field(default_factory=list)  # e.g. "Sharma → Rohit Sharma"
 
 
 class QueryRequest(BaseModel):
@@ -107,70 +116,53 @@ class QueryResponse(BaseModel):
 
 # --------------------------------------------------------------------------- analytics
 class AnomalyKind(str, Enum):
-    REVENUE_DECLINE = "revenue_decline"
-    EXPENSE_SPIKE = "expense_spike"
-    REVENUE_SURGE = "revenue_surge"
-    EXPENSE_DROP = "expense_drop"
+    TEAM_SLUMP = "team_slump"
+    TEAM_SURGE = "team_surge"
+    BATTING_SLUMP = "batting_slump"
+    BATTING_SURGE = "batting_surge"
+    BOWLING_SLUMP = "bowling_slump"
+    BOWLING_SURGE = "bowling_surge"
 
     @property
-    def metric(self) -> str:
-        return "revenue" if self.value.startswith("revenue") else "expenses"
+    def subject_type(self) -> str:
+        return "team" if self.value.startswith("team") else "player"
+
+    @property
+    def is_decline(self) -> bool:
+        return self.value.endswith("slump")
 
 
 class Anomaly(BaseModel):
+    """A season that stands out against the same team's / player's previous seasons."""
+
     anomaly_id: str
     kind: AnomalyKind
-    region: str
-    product: str | None = None
-    department: str | None = None
-    start_month: str
-    end_month: str
+    subject: str  # team name, or player display name
+    subject_key: str  # team name, or Cricsheet player name (for SQL)
+    team: str | None = None  # player's main team that season
+    season: int
+    metric: str  # win_pct | strike_rate | average | economy
     baseline: float
     observed: float
-    pct_change: float
-    z_score: float
+    change: float  # observed - baseline (percentage points for win_pct, otherwise absolute)
+    baseline_seasons: list[int] = Field(default_factory=list)
     severity: Literal["low", "medium", "high"]
-    level: Literal["series", "region", "company"] = "series"
-    seasonally_adjusted: bool = False
-
-    @property
-    def subject(self) -> str:
-        return self.product or self.department or ("all products" if self.kind.metric == "revenue" else "all departments")
-
-    @property
-    def subjects(self) -> list[str]:
-        """Filter value for SQL: empty for aggregate (region/company-level) anomalies."""
-        return [s for s in (self.product, self.department) if s]
-
-    @property
-    def regions(self) -> list[str]:
-        return [] if self.level == "company" else [self.region]
+    headline: str = ""
 
     def describe(self) -> str:
-        direction = "declined" if self.pct_change < 0 else "rose"
-        period = self.start_month if self.start_month == self.end_month else f"{self.start_month} to {self.end_month}"
-        adj = " (seasonally adjusted)" if self.seasonally_adjusted else ""
-        return (
-            f"{self.region} {self.subject} {self.kind.metric} {direction} {abs(self.pct_change):.1f}% "
-            f"versus baseline in {period}{adj}"
-        )
+        return self.headline
 
 
 class Hypothesis(BaseModel):
     hypothesis_id: str
     label: str
-    query: str
+    query: str = ""
     evidence_ids: list[str] = Field(default_factory=list)
     support_score: float = 0.0
     status: Literal["supported", "weak", "unsupported"] = "unsupported"
-
-
-class ImpactCheck(BaseModel):
-    """Documented amounts vs the gap observed in the data."""
-    observed_gap: float  # USD, total over the anomaly window (positive = size of the move)
-    documented: list[dict[str, Any]] = Field(default_factory=list)  # {hypothesis, evidence_id, amount}
-    coverage_pct: float | None = None  # documented / observed × 100
-    note: str = ""
+    baseline: float | None = None
+    observed: float | None = None
+    finding: str = ""
 
 
 class InvestigationReport(BaseModel):
@@ -178,8 +170,7 @@ class InvestigationReport(BaseModel):
     impact_summary: str
     breakdown: list[dict[str, Any]] = Field(default_factory=list)
     hypotheses: list[Hypothesis]
-    impact_check: ImpactCheck | None = None
-    unexplained_evidence: list[str] = Field(default_factory=list)  # in-window docs no hypothesis claimed
+    key_matches: list[dict[str, Any]] = Field(default_factory=list)  # illustrative matches from the season
     findings: list[Claim]
     narrative: str
     evidence: list[Evidence]
@@ -198,5 +189,6 @@ class EvalCase(BaseModel):
     question: str
     gold_doc_ids: list[str] = Field(default_factory=list)
     gold_value: float | None = None
+    gold_label: str | None = None
     gold_keywords: list[str] = Field(default_factory=list)
-    anomaly_key: dict[str, str] | None = None
+    anomaly_key: dict[str, Any] | None = None

@@ -9,19 +9,21 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, TypedDict
 
 from aegisiq.agents.graph_compat import END, START, StateGraph
 from aegisiq.agents.investigation import InvestigationWorkflow
 from aegisiq.agents.nlu import QueryParser
 from aegisiq.agents.synthesis import ExtractiveSynthesizer, cite
-from aegisiq.agents.tools import EvidenceLedger, ToolBox, fmt_value
+from aegisiq.agents.tools import EvidenceLedger, ToolBox
 from aegisiq.analytics.anomaly import AnomalyDetector
 from aegisiq.analytics.queries import AnalyticsEngine
 from aegisiq.config import Settings
 from aegisiq.evidence.answerability import AnswerabilityChecker
 from aegisiq.evidence.validator import enforce_grounding
-from aegisiq.schemas import (AnomalyKind, Evidence, EvidenceSource, Intent, InvestigationReport, QueryEntities, QueryResponse,
+from aegisiq.data.names import display
+from aegisiq.schemas import (Evidence, EvidenceSource, Intent, InvestigationReport, QueryEntities, QueryResponse,
                              ValidationReport)
 
 
@@ -65,8 +67,10 @@ class QueryWorkflow:
                      "abstain", "synthesize", "validate", "repair"):
             g.add_node(name, getattr(self, f"_{name}"))
         g.add_edge(START, "understand")
-        g.add_conditional_edges("understand", lambda s: s["intent"].value,
-                                {"document": "retrieve", "data": "query_data", "hybrid": "investigate"})
+        g.add_conditional_edges("understand",
+                                lambda s: "abstain" if s["entities"].unknown_terms else s["intent"].value,
+                                {"document": "retrieve", "data": "query_data", "hybrid": "investigate",
+                                 "abstain": "abstain"})
         g.add_edge("retrieve", "assess")
         g.add_conditional_edges("assess", lambda s: "yes" if s["answerable"] else "no",
                                 {"yes": "synthesize", "no": "abstain"})
@@ -109,67 +113,90 @@ class QueryWorkflow:
         return {"entities": ent, "intent": intent,
                 "trace": s["trace"] + [f"understand: intent={intent.value} entities={ent.model_dump(exclude_defaults=True)}"]}
 
+    def _filters(self, e: QueryEntities) -> dict:
+        doc_types = []
+        if e.stage == "final":
+            doc_types = ["match_report"]
+        return dict(teams=e.teams, players=[display(p) for p in e.players], venues=e.venues,
+                    season_from=e.start_season, season_to=e.end_season, doc_types=doc_types)
+
+    @staticmethod
+    def _doc_types(question: str, e: QueryEntities) -> list[str]:
+        """Which kind of document answers this question? (a soft preference for the retriever)"""
+        q = question.lower()
+        if re.search(r"\b20\d{2}-\d{2}-\d{2}\b|\bfinal\b|\bdecider\b|\bqualifier\b|\beliminator\b|\bmatch (on|against|between)\b"
+                     r"|\b(game|match) between\b", q) or len(e.teams) >= 2:
+            return ["match_report"]
+        if e.teams and re.search(r"\bseason\b|\bin (ipl )?20\d{2}\b", q):
+            return ["team_season"]
+        if e.players and not e.start_season:
+            return ["player_profile"]
+        if re.search(r"\bseason\b|\borange cap\b|\bpurple cap\b", q) and not e.players:
+            return ["season_review"]
+        return []
+
     def _retrieve(self, s: QueryState) -> dict:
         e = s["entities"]
         ledger = EvidenceLedger(s["evidence"])
         groups = set(s["groups"]) if s.get("groups") is not None else None
-        evs = self.tools.search_as_evidence(ledger, s["question"], k=s["top_k"], regions=e.regions,
-                                            products=e.products, departments=e.departments, groups=groups)
+        f = self._filters(e)
+        f["doc_types"] = self._doc_types(s["question"], e)
+        if e.stage == "final" and e.start_season:  # the final of a season is a direct lookup, not a search
+            row = self.tools.db.query("SELECT final_match_id FROM champions WHERE season=?", (e.start_season,))
+            doc = self.tools.retriever.get_document(f"M{row[0]['final_match_id']}", groups) if row else None
+            if doc:
+                ledger.add(EvidenceSource.DOCUMENT, f"{doc.doc_id}#c0", doc.title, doc.text, 1.0,
+                           {"doc_id": doc.doc_id, "date": doc.date, "season": doc.season, "doc_type": doc.doc_type,
+                            "teams": doc.teams, "players": doc.players})
+        evs = self.tools.search_as_evidence(ledger, s["question"], k=s["top_k"], groups=groups, **f)
         return {"evidence": ledger.items,
                 "trace": s["trace"] + [f"retrieve: {len(evs)} chunks ({', '.join(x.ref for x in evs)})"]}
 
     def _query_data(self, s: QueryState) -> dict:
         e = s["entities"]
         if e.unknown_terms:
-            return self._abstain(s, reason=f"No data or documents mention: {', '.join(e.unknown_terms)}. "
-                                           "I can answer about regions North America, EMEA, APAC, LATAM; products "
-                                           "Cloud Suite, DataVault, FieldOps Mobile, Insight Analytics; and departments "
-                                           "Marketing, Operations, IT, Sales, R&D.")
+            return self._abstain(s, reason=f"There is no IPL data about: {', '.join(e.unknown_terms)}. This knowledge "
+                                           "base covers IPL teams, players, venues and matches from 2008 onwards.")
         ledger = EvidenceLedger(s["evidence"])
-        if not e.metric and self.text_to_sql:  # rules couldn't map it: let the LLM write guarded SQL
+        if not e.metric and not (e.players or e.teams) and self.text_to_sql:
             sql, rows = self.text_to_sql.answer(s["question"])
             text = f"SQL result — query `{sql}` returned: {rows[:20]}."
             ev = ledger.add(EvidenceSource.DATA, f"sql:{sql}", "Generated SQL query", text, 1.0, {"sql": sql})
-            answer = cite(f"The query returned: {rows[:20]}", ev.evidence_id)
-            return {"evidence": ledger.items, "answer": answer, "synthesizer": "text-to-sql",
-                    "trace": s["trace"] + [f"query_data: text-to-sql `{sql}` [{ev.evidence_id}]"]}
-        analysis = self.analytics.run(e)
-        ref = f"analytics:{e.operation}:{e.model_dump_json(include={'metric', 'regions', 'products', 'departments', 'periods', 'rank_by', 'order'})}"
-        ev = ledger.add(EvidenceSource.DATA, ref, f"{(e.metric or 'revenue').replace('_', ' ').title()} {e.operation} query",
-                        analysis.evidence_text, 1.0, {"operation": e.operation, "metric": e.metric})
-        answer = " ".join(cite(part, ev.evidence_id) for part in analysis.statement.split(". "))
+            return {"evidence": ledger.items, "answer": cite(f"The query returned: {rows[:20]}", ev.evidence_id),
+                    "synthesizer": "text-to-sql", "trace": s["trace"] + [f"query_data: text-to-sql `{sql}`"]}
+        analysis = self.analytics.run(e, s["question"])
+        if not analysis.evidence_text:
+            return self._abstain(s, reason=analysis.statement + ".")
+        ref = f"stats:{e.operation}:{e.model_dump_json(include={'metric', 'players', 'teams', 'venues', 'periods', 'phase', 'stage', 'rank_by', 'order', 'limit'})}"
+        ev = ledger.add(EvidenceSource.DATA, ref, f"IPL stats ({e.operation})", analysis.evidence_text, 1.0,
+                        {"operation": e.operation, "metric": e.metric})
+        answer = " ".join(cite(part, ev.evidence_id) for part in analysis.statement.split(". ") if part.strip())
         return {"evidence": ledger.items, "answer": answer, "synthesizer": "template",
                 "data_result": {"value": analysis.value, "rows": analysis.rows},
                 "trace": s["trace"] + [f"query_data: {e.operation} {e.metric} -> {analysis.value} [{ev.evidence_id}]"]}
 
     def _investigate(self, s: QueryState) -> dict:
         e = s["entities"]
-        metric = e.metric if e.metric in ("revenue", "expenses") else None
-        anomaly = None
-        # most specific subject first (department for expenses, product for revenue), then region-level
-        subject_sets = [e.departments, e.products] if metric == "expenses" else [e.products, e.departments]
-        for subjects in subject_sets + [[]]:
-            anomaly = self.detector.match(e.regions, subjects, e.start_month, e.end_month, metric=metric)
-            if anomaly:
-                break
-        if not anomaly:
-            return {"trace": s["trace"] + ["investigate: no matching anomaly; falling back to hybrid retrieval"]}
+        season = e.end_season or e.start_season
+        anomaly = self.detector.match(e.players, e.teams, season)
+        if anomaly is None:
+            if season is None:  # no season given: most recent flagged season for this subject, else latest season
+                flagged = [a for a in self.detector.detect() if (e.players and a.subject_key in e.players)
+                           or (e.teams and not e.players and a.subject in e.teams)]
+                season = flagged[0].season if flagged else self.detector.db.latest_season()
+                anomaly = flagged[0] if flagged else None
+            if anomaly is None:
+                prefer = "bowling" if re.search(r"\bbowl", s["question"], re.I) else None
+                anomaly = self.detector.profile(e.players, e.teams, season, prefer)
+        if anomaly is None:
+            return {"trace": s["trace"] + ["investigate: not enough seasons to compare; falling back to retrieval"]}
         groups = set(s["groups"]) if s.get("groups") is not None else None
         report = self.investigator.run(anomaly, groups)
         return {"investigation": report,
-                "trace": s["trace"] + [f"investigate: matched anomaly {anomaly.anomaly_id}"]}
+                "trace": s["trace"] + [f"investigate: {anomaly.anomaly_id} ({'flagged' if anomaly in self.detector.detect() else 'on demand'})"]}
 
     def _retrieve_hybrid(self, s: QueryState) -> dict:
-        update = self._retrieve(s)
-        e = s["entities"]
-        if e.metric and e.start_month:
-            ledger = EvidenceLedger(update["evidence"])
-            subjects = e.products if e.metric != "expenses" else e.departments
-            _, ev = self.tools.metric_as_evidence(ledger, e.metric, regions=e.regions, subjects=subjects,
-                                                  start=e.start_month, end=e.end_month)
-            update["evidence"] = ledger.items
-            update["trace"] = update["trace"] + [f"retrieve_hybrid: added data evidence {ev.evidence_id}"]
-        return update
+        return self._retrieve(s)
 
     def _assess(self, s: QueryState) -> dict:
         docs = [e for e in s["evidence"] if e.source == EvidenceSource.DOCUMENT]
@@ -177,6 +204,10 @@ class QueryWorkflow:
         return {"answerable": ok, "trace": s["trace"] + [f"assess: answerable={ok} ({reason})"]}
 
     def _abstain(self, s: QueryState, reason: str | None = None) -> dict:
+        e = s.get("entities")
+        if reason is None and e is not None and e.unknown_terms:
+            reason = (f"The data doesn't cover: {', '.join(e.unknown_terms)}. AegisIQ knows IPL scorecards from "
+                      "2008 onwards: results, runs, wickets, teams, venues and seasons.")
         answer = ("I don't have enough evidence in the knowledge base to answer this question reliably. "
                   + (reason or "The closest documents retrieved are listed as evidence for reference."))
         return {"answer": answer, "synthesizer": "abstain",

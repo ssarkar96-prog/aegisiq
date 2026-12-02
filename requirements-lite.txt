@@ -1,0 +1,6 @@
+# Minimal install: runs the full app with the built-in search/validation fallbacks.
+# Fits free hosting tiers (e.g. Render free, 512 MB). For the neural stack use requirements.txt.
+fastapi>=0.115
+uvicorn[standard]>=0.30
+pydantic>=2.7
+numpy>=1.26
