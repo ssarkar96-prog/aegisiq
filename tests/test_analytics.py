@@ -51,3 +51,18 @@ def test_every_statement_is_grounded_in_its_evidence(svc, q):
     ev = [Evidence(evidence_id="E1", source=EvidenceSource.DATA, ref="x", title="SQL", text=a.evidence_text)]
     answer = " ".join(f"{p} [E1]." for p in a.statement.split(". ") if p)
     assert validate_answer(answer, ev).grounding_score == 1.0
+
+
+def test_played_for_single_season(svc):
+    r = svc.ask("Which team did Rohit Sharma play for in 2009?")
+    assert "Deccan Chargers" in r.answer and r.validation.grounding_score == 1.0
+
+
+def test_played_for_career_shows_gaps(svc):
+    r = svc.ask("Which teams has Yuvraj Singh played for in his career?")
+    assert "Punjab Kings (2008-2010, 2018" in r.answer and "Mumbai Indians" in r.answer
+
+
+def test_two_part_question_answers_both_parts(svc):
+    r = svc.ask("How many runs did Hitman score in 2009 and what team did he play for in that season")
+    assert "362" in r.answer and "Deccan Chargers" in r.answer and r.validation.grounding_score == 1.0

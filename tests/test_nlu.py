@@ -65,3 +65,14 @@ def test_intent(p, q, intent):
                                "How many runs did Don Bradman score?", "What is Virat Kohli's salary?"])
 def test_out_of_scope_is_detected(p, q):
     assert p.parse(q).unknown_terms
+
+
+@pytest.mark.parametrize("q,metric,with_team", [
+    ("Which team did Rohit Sharma play for in 2009?", "played_for", True),
+    ("Who did Yuvraj Singh play for in 2014?", "played_for", True),
+    ("How many runs did Hitman score in 2009 and what team did he play for", "runs", True),
+    ("How many matches did Kohli play in 2016?", "matches", False),
+])
+def test_played_for_parsing(p, q, metric, with_team):
+    e = p.parse(q)
+    assert (e.metric, e.with_team) == (metric, with_team) and p.classify(q, e) == Intent.DATA

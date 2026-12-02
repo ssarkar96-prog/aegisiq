@@ -73,7 +73,7 @@ class Intent(str, Enum):
 
 Metric = Literal["runs", "balls", "strike_rate", "average", "fours", "sixes", "fifties", "hundreds",
                  "highest_score", "wickets", "economy", "bowling_average", "dots", "best_bowling", "matches",
-                 "wins", "losses", "win_pct", "points", "position", "team_total", "player_of_match"]
+                 "wins", "losses", "win_pct", "points", "position", "team_total", "player_of_match", "played_for"]
 
 
 class QueryEntities(BaseModel):
@@ -92,6 +92,7 @@ class QueryEntities(BaseModel):
     stage: Literal["final", "playoff"] | None = None
     unknown_terms: list[str] = Field(default_factory=list)  # named things not in the data
     doc_terms: list[str] = Field(default_factory=list)  # named things only documents mention
+    with_team: bool = False  # the question also asks which team the player played for
     corrections: dict[str, str] = Field(default_factory=dict)
     assumptions: list[str] = Field(default_factory=list)  # e.g. "Sharma → Rohit Sharma"
 

@@ -118,7 +118,13 @@ class AnalyticsEngine:
         if op == "team_record" or (e.teams and not e.players):
             return self.team_stat(e, against)
         if e.players:
-            return self.player_stat(e, against)
+            a = self.player_stat(e, against)
+            if e.with_team and e.metric != "played_for" and a.evidence_text:
+                t = self.played_for(e)  # "...and what team did he play for?" answers both parts
+                if t.evidence_text:
+                    a = Analysis(f"{a.statement}. {t.statement}",
+                                 f"{a.evidence_text} {t.evidence_text.removeprefix('SQL result — ')}", a.value, a.rows)
+            return a
         return Analysis("I could not tell which player or team the question is about", "", None)
 
     # ------------------------------------------------------------------ player stats
@@ -170,8 +176,38 @@ class AnalyticsEngine:
         return int(self.db.scalar(f"SELECT COUNT(*) FROM appearances a JOIN matches m USING(match_id) WHERE {' AND '.join(cl)}",
                                   ps) or 0)
 
+    def played_for(self, e: QueryEntities) -> Analysis:
+        """Which team(s) a player turned out for in the period, with the seasons and matches for each."""
+        key = e.players[0]
+        name = dn(key)
+        span = self._span(e)
+        scope = self._when(*span)
+        rows = self.db.query("""SELECT team, MIN(season) first, MAX(season) last, COUNT(DISTINCT season) seasons,
+                                       GROUP_CONCAT(DISTINCT season) years, COUNT(*) matches FROM appearances WHERE player=? AND season BETWEEN ? AND ?
+                                GROUP BY team ORDER BY MIN(season), MAX(season)""", (key, span[0], span[1]))
+        if not rows:
+            return Analysis(f"{name} did not play {scope}", f"SQL result — {name}: 0 matches {scope}.", 0)
+
+        def one(r):
+            ys = sorted(int(y) for y in str(r["years"]).split(","))
+            runs, start = [], ys[0]  # consecutive seasons collapse into ranges: 2008-2010, 2018
+            for a, b in zip(ys, ys[1:] + [None]):
+                if b != a + 1:
+                    runs.append(str(start) if start == a else f"{start}-{a}")
+                    start = b
+            yrs = ", ".join(runs)
+            return (f"{r['team']} ({r['matches']} matches)" if span[0] == span[1] else
+                    f"{r['team']} ({yrs}, {r['matches']} matches)")
+
+        teams = [one(r) for r in rows]
+        joined = teams[0] if len(teams) == 1 else ", ".join(teams[:-1]) + " and " + teams[-1]
+        stmt = f"{name} played for {joined} {scope}"
+        return Analysis(stmt, f"SQL result — {stmt}.", rows[0]["team"] if len(rows) == 1 else len(rows), rows)
+
     def player_stat(self, e: QueryEntities, against: bool) -> Analysis:
         key = e.players[0]
+        if e.metric == "played_for":
+            return self.played_for(e)
         name = dn(key)
         span = self._span(e)
         teams, opps = self._team_role(e, against)

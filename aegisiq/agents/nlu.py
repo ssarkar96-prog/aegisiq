@@ -45,6 +45,10 @@ METRICS: list[tuple[str, re.Pattern]] = [  # first match wins
     ("wins", re.compile(r"\b(won|wins|win|victories|beat|beaten)\b", re.I)),
     ("matches", re.compile(r"\b(matches|games|appearances|played)\b", re.I)),
 ]
+# "which team did he play for", "who did Yuvraj play for", "what franchise was Gayle at"
+PLAYED_FOR = re.compile(r"\b(which|what) (teams?|franchises?|sides?|ipl teams?)\b.{0,60}?\b(play|played|plays|playing|"
+                        r"represent\w*|was|were|did)\b|\bplay(ed|s|ing)? for (which|what)\b|"
+                        r"\bwho did\b.{2,40}?\bplay(ed)? for\b|\bwhich (teams?|franchises?)\b", re.I)
 LOWER_IS_BETTER = {"economy", "bowling_average"}
 TEAM_ONLY = {"wins", "losses", "win_pct", "points", "position", "team_total"}
 
@@ -68,7 +72,7 @@ CHANGE = re.compile(r"\b(change\w*|compare\w*|compared|improv\w*|differ\w*|vs\.?
 GROUP_TEAM = re.compile(r"\b(which|what) (team|franchise|side)s?\b|\bteams?\b.*\b(most|highest|best|lowest)\b|"
                         r"\b(most|highest|best|lowest)\b.*\bteams?\b", re.I)
 # words that look like surnames or names but are ordinary words in questions
-COMMON = {"head", "best", "short", "hope", "stone", "smith", "will", "rain", "rana", "king", "kings", "royal", "super",
+COMMON = {"play", "played", "plays", "playing", "franchise", "franchises", "side", "teams", "represent", "represented", "head", "best", "short", "hope", "stone", "smith", "will", "rain", "rana", "king", "kings", "royal", "super",
           "giants", "capitals", "indians", "titans", "riders", "knight", "warriors", "chargers", "lions", "royals",
           "final", "season", "match", "team", "runs", "wickets", "player", "playoffs", "orange", "purple", "cap",
           "the", "most", "highest", "ever", "who", "what", "which", "how", "many", "much", "ipl", "did", "has",
@@ -279,6 +283,9 @@ class QueryParser:
             metric = "runs"
         if re.search(r"\bpurple cap\b", q, re.I):
             metric = "wickets"
+        with_team = bool(e["players"] and PLAYED_FOR.search(q))
+        if with_team and metric in (None, "matches"):
+            metric = "played_for"
         op, rank_by, order, limit = self.operation(q, e, metric, periods)
         if op == "rank" and re.search(r"\b(orange|purple) cap\b|\bwho (scored|took|won)\b(?!.*\btop\b)", q, re.I):
             limit = 5
@@ -302,7 +309,7 @@ class QueryParser:
         return QueryEntities(players=e["players"], teams=e["teams"], venues=e["venues"], start_season=start,
                              end_season=end, periods=[list(p) for p in periods], metric=metric, operation=op,
                              rank_by=rank_by, order=order, limit=limit, phase=phase, stage=stage,
-                             unknown_terms=unknown, doc_terms=doc_terms, corrections=fixes, assumptions=assumptions)
+                             unknown_terms=unknown, doc_terms=doc_terms, corrections=fixes, assumptions=assumptions, with_team=with_team)
 
     def _named_terms(self, q: str, covered: set[str]) -> tuple[list[str], list[str]]:
         unknown, doc_terms = [], []
@@ -320,6 +327,8 @@ class QueryParser:
 
     def classify(self, question: str, e: QueryEntities) -> Intent:
         scope = bool(e.players or e.teams)
+        if e.metric == "played_for" and e.players:
+            return Intent.DATA  # "which teams has X played for (in his career)": answered from appearances
         if re.search(r"\b20\d{2}-\d{2}-\d{2}\b|\bwhat happened (in|at|during)\b|\btell me about\b|\bcareer\b",
                      question, re.I) and not WHY.search(question):
             return Intent.DOCUMENT  # a specific match, or "tell me about": answer from the written reports
