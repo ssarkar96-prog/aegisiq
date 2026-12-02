@@ -10,6 +10,8 @@ team season record.
 
 from __future__ import annotations
 
+import re
+
 from dataclasses import dataclass, field
 
 from aegisiq.data.database import Database
@@ -33,6 +35,7 @@ class Analysis:
     evidence_text: str  # SQL result restated in full
     value: float | str | None = None
     rows: list[dict] = field(default_factory=list)
+    source: str | None = None  # evidence title when the answer doesn't come from the stats database
 
 
 def fmt(metric: str, v) -> str:
@@ -107,6 +110,10 @@ class AnalyticsEngine:
     def run(self, e: QueryEntities, question: str = "") -> Analysis:
         against = bool(__import__("re").search(r"\b(against|vs\.?|versus)\b", question, __import__("re").I))
         op = e.operation
+        if op == "nickname":
+            return self.nickname(e, question)
+        if op == "compare_players":
+            return self.compare_players(e, question)
         if op == "champion":
             return self.champion(e)
         if op == "head_to_head":
@@ -175,6 +182,117 @@ class AnalyticsEngine:
             ps += e.venues
         return int(self.db.scalar(f"SELECT COUNT(*) FROM appearances a JOIN matches m USING(match_id) WHERE {' AND '.join(cl)}",
                                   ps) or 0)
+
+    # ------------------------------------------------------------------ nicknames
+    def nickname(self, e: QueryEntities, question: str = "") -> Analysis:
+        from aegisiq.data.catalog import NICKNAME_SOURCE, NICKNAMES_OF
+
+        key = e.players[0]
+        name = dn(key)
+        nicks = NICKNAMES_OF.get(key, [])
+        if not nicks:
+            return Analysis(f"AegisIQ's nickname list has no nickname for {name}", "")
+        asked = next((n for n in nicks if re.search(rf"(?<!\w){re.escape(n)}(?!\w)", question, re.I)), None)
+        listed = nicks[0] if len(nicks) == 1 else ", ".join(nicks[:-1]) + " and " + nicks[-1]
+        if asked:  # "Who is Thala?"
+            others = [n for n in nicks if n != asked]
+            stmt = f"{asked} is a nickname of {name}" + (
+                f". {name} is also known as " + (others[0] if len(others) == 1 else
+                                                 ", ".join(others[:-1]) + " and " + others[-1]) if others else "")
+        else:
+            stmt = f"{name} is known as {listed}"
+        facts = f"{name} is known as {listed}"
+        return Analysis(stmt, f"{NICKNAME_SOURCE} — {facts}." + (f" {asked} is a nickname of {name}." if asked else ""),
+                        nicks[0], source="Nickname list")
+
+    # ------------------------------------------------------------------ player vs player
+    def compare_players(self, e: QueryEntities, question: str = "") -> Analysis:
+        """Side by side, with the stats that fit each player; no verdict on who is 'better'."""
+        keys = e.players[:3]
+        names = [dn(k) for k in keys]
+        span = self._span(e)
+        scope = self._scope(e, span)
+        bat = {k: self._batting(k, e, span, [], []) for k in keys}
+        bowl = {k: self._bowling(k, e, span, [], []) for k in keys}
+        played = {k: self._matches(k, e, span, []) for k in keys}
+        if not any(played.values()):
+            return Analysis(f"None of {', '.join(names)} played {scope}", "")
+        q = question.lower()
+        want_bat = bool(re.search(r"\bbat(ter|sman|smen|ting)?\b|\b(runs|average|strike rate|sixes|fours|hundreds|centuries|fifties)\b", q))
+        want_bowl = bool(re.search(r"\bbowl(er|ing)?\b|\b(wickets|economy)\b", q))
+        # each player's main role: whichever they've done more of
+        role = {k: "bat" if bat[k]["balls"] >= bowl[k]["balls"] else "bowl" for k in keys}
+        if want_bat != want_bowl:
+            role = {k: "bat" if want_bat else "bowl" for k in keys}
+
+        def line(label: str, ks: list[str], val, fmt_=lambda v: f"{v}") -> str:
+            return f"{label}: " + ", ".join(f"{dn(k)} {fmt_(val(k)) if val(k) is not None else 'n/a'}" for k in ks)
+
+        def bat_lines(ks):
+            return [line("Runs", ks, lambda k: bat[k]["runs"]),
+                    line("Batting average", ks, lambda k: bat[k]["average"], lambda v: f"{v:.2f}"),
+                    line("Strike rate", ks, lambda k: bat[k]["strike_rate"], lambda v: f"{v:.1f}"),
+                    line("Hundreds and fifties", ks, lambda k: f"{bat[k]['hundreds']} and {bat[k]['fifties']}"),
+                    line("Sixes", ks, lambda k: bat[k]["sixes"])]
+
+        def bowl_lines(ks):
+            return [line("Wickets", ks, lambda k: bowl[k]["wickets"]),
+                    line("Economy rate", ks, lambda k: bowl[k]["economy"], lambda v: f"{v:.2f}"),
+                    line("Bowling average", ks, lambda k: bowl[k]["bowling_average"], lambda v: f"{v:.2f}")]
+
+        joined = ", ".join(names[:-1]) + " and " + names[-1]
+        sents = [f"Here is how {joined} compare {scope}", line("Matches", keys, lambda k: played[k])]
+        allrounders = want_bat == want_bowl and all(bat[k]["balls"] >= 200 and bowl[k]["balls"] >= 200 for k in keys)
+        if allrounders:  # both bat and bowl: compare both
+            sents += bat_lines(keys) + bowl_lines(keys)
+        elif len(set(role.values())) == 1:  # same role: side by side
+            sents += bat_lines(keys) if role[keys[0]] == "bat" else bowl_lines(keys)
+        else:  # a batter and a bowler: each in their own role
+            for k in keys:
+                if role[k] == "bat" and bat[k]["inns"]:
+                    sents.append(f"{dn(k)} batting: {bat[k]['runs']} runs at an average of "
+                                 + (f"{bat[k]['average']:.2f}" if bat[k]["average"] else "n/a")
+                                 + f" and a strike rate of {bat[k]['strike_rate']:.1f}")
+                elif role[k] == "bowl" and bowl[k]["balls"]:
+                    sents.append(f"{dn(k)} bowling: {bowl[k]['wickets']} wickets at an economy rate of "
+                                 f"{bowl[k]['economy']:.2f}" + (f" and an average of {bowl[k]['bowling_average']:.2f}"
+                                                                 if bowl[k]["bowling_average"] else ""))
+        lead = None
+        # a single stat asked about ("who scored more runs...") leads the answer
+        stat_map = {"runs": (bat, "runs", True), "average": (bat, "average", True),
+                    "strike_rate": (bat, "strike_rate", True), "sixes": (bat, "sixes", True),
+                    "hundreds": (bat, "hundreds", True), "fifties": (bat, "fifties", True),
+                    "wickets": (bowl, "wickets", True), "economy": (bowl, "economy", False),
+                    "bowling_average": (bowl, "bowling_average", False)}
+        if e.metric in stat_map:
+            src, col, high = stat_map[e.metric]
+            vals = {k: src[k][col] for k in keys if src[k][col] is not None}
+            if len(vals) >= 2:
+                best = (max if high else min)(vals, key=vals.get)
+                label = e.metric.replace("_", " ")
+                if list(vals.values()).count(vals[best]) == 1:
+                    lead = f"On {label}, {dn(best)} is ahead {scope}"
+        # batter v bowler match-up, both ways, when they have actually faced each other
+        for a in keys:
+            for b in keys:
+                if a == b:
+                    continue
+                r = self.db.query("""SELECT SUM(runs_bat) runs, SUM(CASE WHEN wides=0 THEN 1 ELSE 0 END) balls,
+                        SUM(CASE WHEN player_out=? AND wicket_kind NOT IN ('run out','retired hurt','retired out',
+                        'obstructing the field') THEN 1 ELSE 0 END) outs FROM deliveries
+                        WHERE batter=? AND bowler=? AND season BETWEEN ? AND ?""", (a, a, b, span[0], span[1]))[0]
+                if (r["balls"] or 0) >= 12:
+                    sents.append(f"When {dn(a)} batted against {dn(b)}'s bowling {scope}, {dn(a)} scored {r['runs']} "
+                                 f"runs off {r['balls']} balls and was dismissed by {dn(b)} "
+                                 + {0: "0 times", 1: "once", 2: "twice"}.get(r["outs"], f"{r['outs']} times"))
+        note = ("Who is better depends on what you value, such as volume of runs, consistency or scoring speed: "
+                "the scorecards give the numbers, not a verdict")
+        if re.search(r"\b(better|greater|best)\b", q):
+            sents.append(note)
+        if lead:
+            sents.insert(0, lead)
+        stmt = ". ".join(sents)
+        return Analysis(stmt, f"SQL result — {stmt}.", names[0], [{"player": k, "bat": bat[k], "bowl": bowl[k]} for k in keys])
 
     def played_for(self, e: QueryEntities) -> Analysis:
         """Which team(s) a player turned out for in the period, with the seasons and matches for each."""

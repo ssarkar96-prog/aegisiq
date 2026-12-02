@@ -12,7 +12,7 @@ import difflib
 import logging
 import re
 
-from aegisiq.data.catalog import (CASE_SENSITIVE_NICKNAMES, CASE_SENSITIVE_TEAM_CODES, PLAYER_FULL_NAMES,
+from aegisiq.data.catalog import (NICKNAMES_OF, CASE_SENSITIVE_NICKNAMES, CASE_SENSITIVE_TEAM_CODES, PLAYER_FULL_NAMES,
                                   PLAYER_NICKNAMES, TEAM_ALIASES, TEAMS, VENUE_ALIASES)
 from aegisiq.data.names import display
 from aegisiq.schemas import Intent, QueryEntities
@@ -49,6 +49,11 @@ METRICS: list[tuple[str, re.Pattern]] = [  # first match wins
 PLAYED_FOR = re.compile(r"\b(which|what) (teams?|franchises?|sides?|ipl teams?)\b.{0,60}?\b(play|played|plays|playing|"
                         r"represent\w*|was|were|did)\b|\bplay(ed|s|ing)? for (which|what)\b|"
                         r"\bwho did\b.{2,40}?\bplay(ed)? for\b|\bwhich (teams?|franchises?)\b", re.I)
+# two or more players set against each other: "Is Kohli better than Rohit?", "Kohli vs Rohit", "compare..."
+COMPARE = re.compile(r"\b(better|greater|compare[sd]?|comparison|vs\.?|versus|or|who has more|who scored more|"
+                     r"who took more|difference between|head[- ]to[- ]head|h2h)\b", re.I)
+NICKNAME = re.compile(r"\b(nick ?names?|known as|also called|pet names?|what do (fans|people) call)\b", re.I)
+WHO_IS = re.compile(r"^\s*who(?:'s| is| was)\s+(.+?)\s*\??\s*$", re.I)
 LOWER_IS_BETTER = {"economy", "bowling_average"}
 TEAM_ONLY = {"wins", "losses", "win_pct", "points", "position", "team_total"}
 
@@ -72,7 +77,7 @@ CHANGE = re.compile(r"\b(change\w*|compare\w*|compared|improv\w*|differ\w*|vs\.?
 GROUP_TEAM = re.compile(r"\b(which|what) (team|franchise|side)s?\b|\bteams?\b.*\b(most|highest|best|lowest)\b|"
                         r"\b(most|highest|best|lowest)\b.*\bteams?\b", re.I)
 # words that look like surnames or names but are ordinary words in questions
-COMMON = {"play", "played", "plays", "playing", "franchise", "franchises", "side", "teams", "represent", "represented", "head", "best", "short", "hope", "stone", "smith", "will", "rain", "rana", "king", "kings", "royal", "super",
+COMMON = {"nickname", "nicknames", "batter", "batsman", "bowler", "better", "compare", "versus", "play", "played", "plays", "playing", "franchise", "franchises", "side", "teams", "represent", "represented", "head", "best", "short", "hope", "stone", "smith", "will", "rain", "rana", "king", "kings", "royal", "super",
           "giants", "capitals", "indians", "titans", "riders", "knight", "warriors", "chargers", "lions", "royals",
           "final", "season", "match", "team", "runs", "wickets", "player", "playoffs", "orange", "purple", "cap",
           "the", "most", "highest", "ever", "who", "what", "which", "how", "many", "much", "ipl", "did", "has",
@@ -221,7 +226,7 @@ class QueryParser:
                     add("teams", canon, alias)
         # surnames (capitalised anywhere; lower-case only when unambiguous and not a common word)
         for m in _WORD.finditer(q):
-            w, lw = m.group(0), m.group(0).lower().rstrip("'s").removesuffix("'")
+            w, lw = m.group(0), re.sub(r"'s?$", "", m.group(0).lower())  # "Kohli's" -> "kohli", "Villiers" stays
             if any(taken[m.start():m.end()]) or lw in STOPWORDS or lw in COMMON or len(lw) < 3:
                 continue
             cands = self.surnames.get(lw)
@@ -237,6 +242,15 @@ class QueryParser:
                     others = ", ".join(display(c) for c in cands[1:3])
                     assumptions.append(f"'{w}' taken to mean {display(cands[0])} (also possible: {others})")
         return found, assumptions, covered
+
+    def _position(self, q: str, cs: str) -> int:
+        """Where a player is first mentioned in the question (by any of their names)."""
+        low = q.lower()
+        names = {cs.lower(), display(cs).lower(), display(cs).split()[-1].lower()}
+        names |= {a for a, v in list(self.full.items()) + list(self.nick.items()) if v == cs}
+        names |= {a.lower() for a, v in CASE_SENSITIVE_NICKNAMES.items() if v == cs}
+        hits = [i for n in names if (i := low.find(n)) >= 0]
+        return min(hits, default=len(q))
 
     # ------------------------------------------------------------------ metric / operation
     @staticmethod
@@ -259,6 +273,12 @@ class QueryParser:
         if metric in LOWER_IS_BETTER and re.search(r"\b(best|most economical|lowest)\b", t):
             order = "asc"
         players, teams = e["players"], e["teams"]
+        if players and NICKNAME.search(q):
+            return "nickname", None, order, limit
+        if len(players) == 1 and (m := WHO_IS.match(q)) and m.group(1).lower() in _NICK_ALIASES:
+            return "nickname", None, order, limit  # "Who is Thala?"
+        if len(players) >= 2 and not teams and COMPARE.search(q) and len(periods) < 2:
+            return "compare_players", None, order, limit
         if CHAMPION.search(q) and not players and metric in (None, "wins", "runs", "matches"):
             return "champion", None, order, limit
         if len(teams) >= 2 and not players and (H2H.search(q) or metric in (None, "wins", "matches")):
@@ -277,6 +297,7 @@ class QueryParser:
     def parse(self, question: str) -> QueryEntities:
         q, fixes = self.correct(question)
         e, assumptions, covered = self.entities(q)
+        e["players"].sort(key=lambda p: self._position(q, p))  # "Kohli vs Rohit": keep the order asked
         periods = _seasons(q, self.latest)
         metric = self.metric(q, bool(e["teams"]), bool(e["players"]))
         if re.search(r"\borange cap\b", q, re.I):
@@ -327,6 +348,8 @@ class QueryParser:
 
     def classify(self, question: str, e: QueryEntities) -> Intent:
         scope = bool(e.players or e.teams)
+        if e.operation in ("compare_players", "nickname"):
+            return Intent.DATA
         if e.metric == "played_for" and e.players:
             return Intent.DATA  # "which teams has X played for (in his career)": answered from appearances
         if re.search(r"\b20\d{2}-\d{2}-\d{2}\b|\bwhat happened (in|at|during)\b|\btell me about\b|\bcareer\b",
@@ -343,6 +366,9 @@ class QueryParser:
                 r"\bhow (did|was|has|is)\b|\b(stats|statistics|numbers|record|performance)\b", question, re.I):
             return Intent.DATA  # season / career summary
         return Intent.DOCUMENT
+
+
+_NICK_ALIASES = {n.lower() for ns in NICKNAMES_OF.values() for n in ns}
 
 
 # ---------------------------------------------------------------------- backwards-compatible helpers

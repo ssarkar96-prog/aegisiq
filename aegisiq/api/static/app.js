@@ -46,15 +46,28 @@ function paragraphs(text) {
   const withLinks = esc(text.replace(/SQL result — /g, "")).replace(/\s?\[(E\d+)\]/g, '<a class="cite" href="#ev-$1" aria-label="Source $1">$1</a>');
   const out = [];
   // a multi-part question comes back as one block per part (blank line between them)
+  // "Runs: Virat Kohli 9336, Rohit Sharma 7329" lines (comparisons) read better as a list
+  const statLine = /^([A-Z][A-Za-z ]{1,30}):\s(.+?)\.?$/;
   for (const block of withLinks.split(/\n\s*\n/)) {
     const parts = block.split(/(?<=<\/a>[.!?])\s+/);
-    for (let i = 0; i < parts.length; i += 3) out.push(`<p>${parts.slice(i, i + 3).join(" ")}</p>`);
+    let prose = [], stats = [];
+    const flushProse = () => { for (let i = 0; i < prose.length; i += 3) out.push(`<p>${prose.slice(i, i + 3).join(" ")}</p>`); prose = []; };
+    const flushStats = () => {
+      if (stats.length >= 2) out.push(`<ul class="stats">${stats.map((m) => `<li><span class="stat-label">${m[1]}</span><span>${m[2]}</span></li>`).join("")}</ul>`);
+      else prose.push(...stats.map((m) => m[0]));
+      stats = [];
+    };
+    for (const s of parts) {
+      const m = s.match(statLine);
+      if (m) { flushProse(); stats.push(m); } else { flushStats(); prose.push(s); }
+    }
+    flushStats(); flushProse();
   }
   return out.join("");
 }
 
 function evidenceTag(e) {
-  if (e.source === "data") return "From the stats database";
+  if (e.source === "data") return e.metadata?.kind === "nicknames" ? "AegisIQ's own list, not from Cricsheet" : "From the stats database";
   const t = e.metadata?.doc_type;
   return { match_report: "Match report", season_review: "Season review", team_season: "Team season review",
            player_profile: "Player profile", about: "About the data" }[t] || "Document";

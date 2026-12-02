@@ -74,7 +74,7 @@ def test_documents_stats_sql(client):
 
 
 def test_ui_served(client):
-    assert "Ask anything about the IPL" in client.get("/").text
+    assert "What would you like to know about the IPL?" in client.get("/").text
 
 
 # ----------------------------------------------------------------------------- authentication & roles

@@ -162,6 +162,17 @@ PLAYER_NICKNAMES = {
     "kuldeep": "Kuldeep Yadav", "siraj": "Mohammed Siraj", "shami": "Mohammed Shami", "pant": "RR Pant",
     "warner": "DA Warner", "buttler": "JC Buttler", "narine": "SP Narine", "gayle": "CH Gayle",
 }
+# Nicknames AegisIQ can *answer* with ("What's Kohli's nickname?", "Who is Thala?"). Hand-written, not
+# part of the Cricsheet data, so answers cite it as its own source.
+NICKNAMES_OF = {
+    "MS Dhoni": ["Thala", "Mahi", "Captain Cool", "MSD"], "V Kohli": ["King Kohli", "Chiku"],
+    "RG Sharma": ["Hitman"], "SA Yadav": ["SKY"], "AB de Villiers": ["ABD", "Mr 360"],
+    "CH Gayle": ["Universe Boss"], "S Dhawan": ["Gabbar"], "RA Jadeja": ["Jaddu", "Sir Jadeja"],
+    "SK Raina": ["Chinna Thala", "Mr IPL"], "KA Pollard": ["Polly"], "AD Russell": ["Dre Russ"],
+    "GJ Maxwell": ["Maxi"], "R Ashwin": ["Ash"], "B Kumar": ["Bhuvi"], "YS Chahal": ["Yuzi"],
+    "JJ Bumrah": ["Boom Boom"],
+}
+NICKNAME_SOURCE = "Nicknames: AegisIQ's own list of well-known player nicknames (not part of the Cricsheet data)"
 CASE_SENSITIVE_NICKNAMES = {"SKY": "SA Yadav", "ABD": "AB de Villiers", "KL": "KL Rahul", "MSD": "MS Dhoni"}
 
 SEASONS = list(range(2008, 2027))

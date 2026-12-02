@@ -29,6 +29,8 @@ Open Data Commons Attribution License. The raw zip ships in `data_raw/`. Not aff
 | Comparisons | "Compare Kohli's runs in 2015 and 2016", "Kohli runs from 2016 to 2018" | two-period SQL |
 | Matches & seasons | "What happened in the 2019 final?", "Tell me about Lasith Malinga" | RAG over 1,645 generated documents |
 | Why questions | "Why did Kohli struggle in 2022?", "What went right for KKR in 2024?" | investigation workflow |
+| Player vs player | "Is Kohli a better batter than Rohit?", "Kohli vs Bumrah", "Who took more wickets, Bumrah or Malinga?" | side-by-side stats in each player's role, plus their head-to-head match-up; no verdict on "better" |
+| Nicknames | "What's Kohli's nickname?", "Who is Thala?" | AegisIQ's own nickname list, cited as a separate source (not Cricsheet data) |
 | Several questions at once | "Kohli's runs, average and strike rate in 2016", "How many runs did Hitman score in 2009 and what team did he play for?", "Who finished last in 2013 and how many games did they win?" | split into parts, "he / they / that season" resolved, each part answered and cited |
 | Out of scope | "Who is the captain of CSK?", "Who will win IPL 2027?" | **refuses**, says what the data covers |
 

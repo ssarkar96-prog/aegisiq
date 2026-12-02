@@ -84,7 +84,8 @@ class QueryEntities(BaseModel):
     end_season: int | None = None
     periods: list[list[int]] = Field(default_factory=list)  # every season range mentioned, in order
     metric: Metric | None = None
-    operation: Literal["stat", "rank", "change", "head_to_head", "champion", "team_record"] = "stat"
+    operation: Literal["stat", "rank", "change", "head_to_head", "champion", "team_record", "compare_players",
+                       "nickname"] = "stat"
     rank_by: Literal["player", "team"] | None = None
     order: Literal["desc", "asc"] = "desc"
     limit: int = 5

@@ -27,6 +27,12 @@ from aegisiq.schemas import (Evidence, EvidenceSource, Intent, InvestigationRepo
                              ValidationReport)
 
 
+
+# what a stats source is called on the page
+STATS_TITLES = {"stat": "Player and team stats", "rank": "Leaderboard", "change": "Season-by-season comparison",
+                "head_to_head": "Head-to-head record", "champion": "Champions and finals", "team_record": "Team record",
+                "compare_players": "Player comparison", "nickname": "Nickname list"}
+
 class QueryState(TypedDict, total=False):
     question: str
     top_k: int
@@ -168,8 +174,8 @@ class QueryWorkflow:
         if not analysis.evidence_text:
             return self._abstain(s, reason=analysis.statement + ".")
         ref = f"stats:{e.operation}:{e.model_dump_json(include={'metric', 'players', 'teams', 'venues', 'periods', 'phase', 'stage', 'rank_by', 'order', 'limit'})}"
-        ev = ledger.add(EvidenceSource.DATA, ref, f"IPL stats ({e.operation})", analysis.evidence_text, 1.0,
-                        {"operation": e.operation, "metric": e.metric})
+        ev = ledger.add(EvidenceSource.DATA, ref, analysis.source or STATS_TITLES.get(e.operation, "IPL stats"), analysis.evidence_text,
+                        1.0, {"operation": e.operation, "metric": e.metric, "kind": "nicknames" if analysis.source else "stats"})
         answer = " ".join(cite(part, ev.evidence_id) for part in analysis.statement.split(". ") if part.strip())
         return {"evidence": ledger.items, "answer": answer, "synthesizer": "template",
                 "data_result": {"value": analysis.value, "rows": analysis.rows},
