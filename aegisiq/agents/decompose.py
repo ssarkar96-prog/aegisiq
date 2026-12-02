@@ -36,6 +36,7 @@ _SOFT = re.compile(rf"\s*,?\s+(?:and also|and then|and|also|plus|as well as)\s+(
 _PRONOUN = re.compile(r"\b(he|him|his|she|her|they|them|their)\b", re.I)
 _SAME_SEASON = re.compile(r"\b(?:in |during |for )?(?:that|the same|same|this) (?:season|year|ipl|edition|tournament)\b|"
                           r"\bback then\b|\bthen\b(?=\s*\??$)", re.I)
+_ASKS_FOR_SUBJECT = re.compile(r"^\s*(?:and |also )?(?:who|whom|whose|which)\b", re.I)
 _NO_INHERIT_SEASON = re.compile(r"\b(career|ever|all[- ]time|overall|in total|so far|altogether|every season|"
                                 r"each season|history)\b", re.I)
 _MATCH_REF = re.compile(r"\b(?:that|the|this) (?:match|game)\b", re.I)
@@ -132,8 +133,9 @@ class Decomposer:
                     return f"{subject}'s" if poss else subject
 
                 text = _PRONOUN.sub(repl, text)
-            else:
-                text = f"{text.rstrip(' ?')} ({subject})"
+            elif not (_ASKS_FOR_SUBJECT.search(text) or e.operation in ("rank", "champion")):
+                text = f"{text.rstrip(' ?')} ({subject})"  # "...and the strike rate?" -> same player
+            # "...and who won the Orange Cap in 2017?" asks *for* a player: don't carry one over
         when = self._when(prev)
         if when and not e.start_season:
             if _SAME_SEASON.search(text):

@@ -50,3 +50,9 @@ def test_unanswerable_part_does_not_hide_the_rest(svc):
 def test_repeated_sentences_are_dropped(svc):
     r = svc.ask("Who won the 2019 final and by how much did they win the match?")
     assert r.answer.count("by 1 run") == 1
+
+
+def test_who_question_does_not_inherit_the_previous_player(svc):
+    r = svc.ask("What were Kohli's runs, average and strike rate in 2016, and who won the Orange Cap in 2017")
+    assert all(x in r.answer for x in ("973", "81.08", "152.0"))
+    assert "David Warner" in r.answer and "308 runs in IPL 2017" not in r.answer
