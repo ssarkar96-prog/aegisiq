@@ -153,9 +153,14 @@ def _claim_numbers(text: str) -> set[str]:
     return set(re.findall(r"(?<![\w.])\d+(?:\.\d+)?(?![\w])", re.sub(r"\b(19|20)\d{2}(-\d{2}){0,2}\b", " ", text)))
 
 
+_NOT_NEGATION = re.compile(r"\bno[- ](?:results?|balls?)\b", re.I)
+
+
 def _negated_overlap(a: str, b: str) -> bool:
     """True when ``a`` negates something that ``b`` states positively (content words within 3 tokens
     after the negation are shared with ``b`` and ``b`` doesn't negate them)."""
+    # cricket terms that contain "no" but don't negate anything: "no result", "no-ball"
+    a, b = (_NOT_NEGATION.sub(" ", x) for x in (a, b))
     ta = tokenize(a)
     b_stems = stems(b)
     b_neg = bool(set(tokenize(b)) & NEGATIONS) or "n't" in b.lower()

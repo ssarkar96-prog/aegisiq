@@ -21,7 +21,7 @@ with plain SQL, independently of the analytics engine.
 | Answer keyword accuracy | 1.00 |
 | Stats accuracy / intent accuracy | 1.00 / 1.00 |
 | Investigations: right season matched / at least one factor found | 1.00 / 1.00 |
-| Mean claim grounding | 0.98 |
+| Mean claim grounding | 1.00 (0.98 before a validator fix: "0 no result" in head-to-head evidence was read as a negation) |
 | Latency p50 / p95 | ~85 ms / ~100 ms |
 
 ### Hard suite
@@ -29,6 +29,8 @@ Before fixes: **0.76**. After fixes: 1.00 on both dev and test. The test split w
 so this is a regression gate, not a generalisation score.
 
 ### Blind suite (run once): **0.84**
+
+*Since then, multi-part question support has fixed one blind case ("Who finished last in IPL 2013 and how many games did they win?"). The blind set is no longer fully blind, so it hasn't been re-scored. 0.84 stays the reported number.*
 | Category | Score | Notes |
 |---|---|---|
 | Comparisons / summaries | 3/3 | |
@@ -46,7 +48,9 @@ so this is a regression gate, not a generalisation score.
    measured yet.
 2. **Scorecards only.** Investigations explain *what* changed on the field (e.g. "de Kock's runs for MI fell to
    0", meaning he wasn't in the side), not *why* off the field (auctions, injuries, captaincy).
-3. **Rule-based understanding.** Unusual phrasings can fail ("over the last three seasons"). An optional LLM
+3. **Rule-based understanding.** Unusual phrasings can fail ("over the last three seasons"). Multi-part questions
+   are split by rules too, so "who scored more, Kohli or Rohit?" (a comparison without a question word per part)
+   isn't split. An optional LLM
    parser and text-to-SQL exist but haven't been evaluated.
 4. **Display names.** About 150 well-known players have full names. Others appear as Cricsheet writes them
    ("MS Bisla").

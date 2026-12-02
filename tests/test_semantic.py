@@ -31,3 +31,8 @@ class AlwaysNo:
 def test_entailment_judge_is_consulted():
     r = SemanticValidator(Settings(), judge=AlwaysNo()).validate("Mumbai Indians beat Chennai Super Kings by 1 run [E1].", EV)
     assert not r.claims[0].grounded and "NLI" in r.claims[0].reason
+
+
+def test_no_result_is_not_a_negation(svc):
+    for q in ["CSK vs MI head to head", "RCB vs CSK head to head in 2011"]:
+        assert svc.ask(q).validation.grounding_score == 1.0

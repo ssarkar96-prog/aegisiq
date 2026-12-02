@@ -24,7 +24,7 @@ class AegisIQ:
     def __init__(self, settings: Settings | None = None, auto_seed: bool = True):
         self.settings = settings or get_settings()
         if auto_seed and (not self.settings.db_path.exists() or not self.settings.docs_dir.exists()):
-            log.info("No data found — generating synthetic enterprise dataset")
+            log.info("No data found — building the IPL database")
             seed(self.settings)
         self.db = Database(self.settings.db_path)
         self.retriever = HybridRetriever(self.settings)
@@ -101,8 +101,23 @@ class AegisIQ:
         }
 
     def ask(self, question: str, top_k: int | None = None, groups: set[str] | None = None) -> QueryResponse:
-        """``groups``: the caller's access groups; None means unrestricted (system/evaluation)."""
-        return self.workflow.run(question, top_k, groups)
+        """``groups``: the caller's access groups; None means unrestricted (system/evaluation).
+
+        A multi-part question ("How many runs did Hitman score in 2009 and what team did he play for?")
+        is split into self-contained parts, each answered by the workflow, and the answers merged.
+        """
+        from aegisiq.agents.decompose import Decomposer, merge_responses
+
+        dec = Decomposer(self.parser)
+        parts = dec.split(question)
+        if len(parts) == 1:
+            return self.workflow.run(question, top_k, groups)
+        responses = []
+        for i, part in enumerate(parts):
+            if i and not responses[-1].abstained:
+                parts[i] = part = dec.fill_from_answer(part, responses[-1].answer)  # "they" = previous answer
+            responses.append(self.workflow.run(part, top_k, groups))
+        return merge_responses(question, parts, responses)
 
     def validate(self, answer: str, evidence):
         return self.validator.validate(answer, evidence)

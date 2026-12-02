@@ -44,9 +44,12 @@ function showKeyRow(msg) {
 function paragraphs(text) {
   // keep answers readable: break after every 2-3 cited sentences
   const withLinks = esc(text.replace(/SQL result — /g, "")).replace(/\s?\[(E\d+)\]/g, '<a class="cite" href="#ev-$1" aria-label="Source $1">$1</a>');
-  const parts = withLinks.split(/(?<=<\/a>[.!?])\s+/);
   const out = [];
-  for (let i = 0; i < parts.length; i += 3) out.push(`<p>${parts.slice(i, i + 3).join(" ")}</p>`);
+  // a multi-part question comes back as one block per part (blank line between them)
+  for (const block of withLinks.split(/\n\s*\n/)) {
+    const parts = block.split(/(?<=<\/a>[.!?])\s+/);
+    for (let i = 0; i < parts.length; i += 3) out.push(`<p>${parts.slice(i, i + 3).join(" ")}</p>`);
+  }
   return out.join("");
 }
 
