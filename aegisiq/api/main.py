@@ -9,6 +9,7 @@ Authentication: send ``X-API-Key``. Keys, roles and access groups come from ``AE
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 import uuid
@@ -17,7 +18,7 @@ from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -104,19 +105,41 @@ async def request_context(request: Request, call_next):
 
 
 # ----------------------------------------------------------------------------- routes
-@app.get("/", include_in_schema=False)
-def index() -> FileResponse:
-    return FileResponse(STATIC / "index.html")
+def public_base(request: Request) -> str:
+    """The site's public address, for link previews (WhatsApp, LinkedIn need absolute image URLs).
+    Set AEGIS_PUBLIC_URL to pin it; otherwise it comes from the request (behind Render's proxy the
+    original scheme and host arrive in X-Forwarded-* headers)."""
+    pinned = os.environ.get("AEGIS_PUBLIC_URL", "").strip().rstrip("/")
+    if pinned:
+        return pinned
+    proto = request.headers.get("x-forwarded-proto", request.url.scheme).split(",")[0].strip()
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+    return f"{proto}://{host.split(',')[0].strip()}"
 
 
-@app.get("/seasons", include_in_schema=False)
-@app.get("/seasons/{season}", include_in_schema=False)
-def season_page(season: int | None = None) -> FileResponse:
+def page(name: str, request: Request) -> HTMLResponse:
+    return HTMLResponse((STATIC / name).read_text(encoding="utf-8").replace("{{BASE_URL}}", public_base(request)))
+
+
+@app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
+def index(request: Request) -> HTMLResponse:
+    return page("index.html", request)
+
+
+@app.api_route("/seasons", methods=["GET", "HEAD"], include_in_schema=False)
+@app.api_route("/seasons/{season}", methods=["GET", "HEAD"], include_in_schema=False)
+def season_page(request: Request, season: int | None = None) -> HTMLResponse:
     """Season pages; the page loads its data from /api/seasons."""
-    return FileResponse(STATIC / "season.html")
+    return page("season.html", request)
 
 
-@app.get("/health")
+@app.api_route("/favicon.ico", methods=["GET", "HEAD"], include_in_schema=False)
+def favicon() -> FileResponse:
+    return FileResponse(STATIC / "favicon.ico", media_type="image/x-icon",
+                        headers={"Cache-Control": "public, max-age=604800"})
+
+
+@app.api_route("/health", methods=["GET", "HEAD"])
 def health(svc: AegisIQ = Depends(get_service)) -> dict:
     return {"status": "ok", "version": __version__, "auth": "api-key" if app.state.keys.enabled else "disabled",
             **svc.status()}

@@ -75,7 +75,22 @@ def test_documents_stats_sql(client):
 
 
 def test_ui_served(client):
-    assert "What would you like to know about the IPL?" in client.get("/").text
+    html = client.get("/").text
+    assert "What would you like to know about the IPL?" in html
+    # link previews need an absolute image address, filled in from the request
+    assert '<meta property="og:image" content="http://testserver/static/og-image.png"' in html
+    assert "{{BASE_URL}}" not in client.get("/seasons/2016").text
+    proxied = client.get("/", headers={"x-forwarded-proto": "https", "host": "aegisiq.example"}).text
+    assert 'content="https://aegisiq.example/static/og-image.png"' in proxied
+
+
+def test_icons_and_uptime_checks(client):
+    ico = client.get("/favicon.ico")
+    assert ico.status_code == 200 and ico.headers["content-type"] == "image/x-icon"
+    assert client.get("/static/og-image.png").status_code == 200
+    assert client.get("/static/apple-touch-icon.png").status_code == 200
+    for path in ("/", "/health", "/seasons"):  # uptime monitors may send HEAD instead of GET
+        assert client.head(path).status_code == 200
 
 
 # ----------------------------------------------------------------------------- authentication & roles
