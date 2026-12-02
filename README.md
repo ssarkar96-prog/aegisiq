@@ -32,6 +32,8 @@ Open Data Commons Attribution License. The raw zip ships in `data_raw/`. Not aff
 | Player vs player | "Is Kohli a better batter than Rohit?", "Kohli vs Bumrah", "Who took more wickets, Bumrah or Malinga?" | side-by-side stats in each player's role, plus their head-to-head match-up; no verdict on "better" |
 | Nicknames | "What's Kohli's nickname?", "Who is Thala?" | AegisIQ's own nickname list, cited as a separate source (not Cricsheet data) |
 | Several questions at once | "Kohli's runs, average and strike rate in 2016", "How many runs did Hitman score in 2009 and what team did he play for?", "Who finished last in 2013 and how many games did they win?" | split into parts, "he / they / that season" resolved, each part answered and cited |
+| Batter vs bowler | "How many runs has Kohli scored against Bumrah?", "How many times has Bumrah dismissed Kohli?" | ball-by-ball match-up |
+| Follow-ups | "Bumrah's wickets in 2020? What about 2021?", "Where did CSK finish in 2010 and MI?" | the earlier question is repeated with the new season / team |
 | Out of scope | "Who is the captain of CSK?", "Who will win IPL 2027?" | **refuses**, says what the data covers |
 
 Names work the way fans type them: *Virat Kohli*, *Kohli*, *kholi* (typo), *King Kohli*; *Thala*, *Hitman*,
@@ -73,6 +75,16 @@ Later parts inherit the player or team ("he", "his", "they"), the season ("that 
 match from the part before. A "they" that refers to the previous *answer* ("Who finished last… and how many
 did they win?") is resolved from that answer. Answers are merged with renumbered sources, and a part that
 can't be answered says so without hiding the rest.
+
+**Season pages** (`/seasons`, `/seasons/2016`; data from `analytics/seasons.py`): champion and final,
+an honours board (Orange and Purple Cap, most Player of the Match awards, most sixes, highest score, best
+bowling, best strike rate and economy with their qualifying minimums), the points table and every match with
+scores. Each match links to its full answer. Awards decided by the organisers (Player of the Tournament) aren't
+in the match data and aren't shown.
+
+**Sharing and feedback**: every answer has a link (`/?q=…`) that opens the site with that question asked, and a
+"Was this answer right?" button. Votes go to `POST /feedback`, are listed at `GET /feedback` (analyst) and are
+also printed to the server log as `FEEDBACK {...}` lines, because a free host's disk is wiped on each deploy.
 
 **Analytics** (`analytics/queries.py`): every answer comes with an evidence text containing every number
 it states, so the validator can check it. Rate leaderboards apply minimum qualifications (balls/innings).
@@ -143,6 +155,18 @@ records say "the season is still in progress", and it isn't flagged as a standou
 export AEGIS_API_KEYS='{"admin-secret":{"user":"me","role":"admin"},"friends-key":{"user":"friends","role":"viewer"}}'
 ```
 Without keys the API runs in development mode (everyone is admin). Documents can carry `access` groups.
+
+### Web pages and endpoints
+| Path | What |
+|---|---|
+| `/` | Ask a question (`/?q=...` opens with a question asked) |
+| `/seasons`, `/seasons/{year}` | Season pages |
+| `POST /query` | Answer a question (viewer) |
+| `GET /api/seasons`, `GET /api/seasons/{year}` | Season data (viewer) |
+| `POST /feedback`, `GET /feedback` | Answer feedback (viewer / analyst) |
+| `GET /anomalies`, `POST /investigate/{id}` | Standout seasons and their explanations (viewer) |
+| `GET /ipl-stats?q=`, `POST /sql` | Quick stats, read-only SQL (viewer / analyst) |
+| `GET /usage`, `POST /ingest`, `POST /evaluate` | Usage stats, re-index, background evaluation (analyst / admin) |
 
 ### MCP
 `python -m aegisiq.mcp_server` exposes `ask_question`, `ipl_stats`, `search_documents`, `list_anomalies`,

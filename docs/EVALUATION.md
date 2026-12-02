@@ -48,12 +48,12 @@ so this is a regression gate, not a generalisation score.
    measured yet.
 2. **Scorecards only.** Investigations explain *what* changed on the field (e.g. "de Kock's runs for MI fell to
    0", meaning he wasn't in the side), not *why* off the field (auctions, injuries, captaincy).
-3. **Rule-based understanding.** Unusual phrasings can fail ("over the last three seasons"). Multi-part questions
-   are split by rules too, so "who scored more, Kohli or Rohit?" (a comparison without a question word per part)
-   isn't split. An optional LLM
+3. **Rule-based understanding.** Unusual phrasings can still fail. Since the blind run, relative ranges ("over the
+   last three seasons"), follow-ups ("…and Rohit's?", "what about 2017?") and two-player questions ("Kohli against
+   Bumrah", which used to return Kohli's career total) have been fixed, with tests. An optional LLM
    parser and text-to-SQL exist but haven't been evaluated.
-4. **Display names.** About 150 well-known players have full names. Others appear as Cricsheet writes them
-   ("MS Bisla").
+4. **Display names.** About 310 players have full names, covering every regular and every award winner. Others
+   appear as Cricsheet writes them (initials plus surname).
 5. **Computed league tables.** Points and net run rate are computed from match data and can differ slightly from
    official tables (e.g. rain-affected matches).
 6. **Single process.** The index, rate limits and evaluation jobs live in memory.

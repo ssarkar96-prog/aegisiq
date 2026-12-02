@@ -77,7 +77,8 @@ CHANGE = re.compile(r"\b(change\w*|compare\w*|compared|improv\w*|differ\w*|vs\.?
 GROUP_TEAM = re.compile(r"\b(which|what) (team|franchise|side)s?\b|\bteams?\b.*\b(most|highest|best|lowest)\b|"
                         r"\b(most|highest|best|lowest)\b.*\bteams?\b", re.I)
 # words that look like surnames or names but are ordinary words in questions
-COMMON = {"nickname", "nicknames", "batter", "batsman", "bowler", "better", "compare", "versus", "play", "played", "plays", "playing", "franchise", "franchises", "side", "teams", "represent", "represented", "head", "best", "short", "hope", "stone", "smith", "will", "rain", "rana", "king", "kings", "royal", "super",
+COMMON = {"right", "wrong", "left", "light", "night", "fight", "might", "bright", "green", "white", "little",
+          "brook", "wood", "allen", "jordan", "paul", "david", "lewis", "ellis", "sams", "cutting", "nickname", "nicknames", "batter", "batsman", "bowler", "better", "compare", "versus", "play", "played", "plays", "playing", "franchise", "franchises", "side", "teams", "represent", "represented", "head", "best", "short", "hope", "stone", "smith", "will", "rain", "rana", "king", "kings", "royal", "super",
           "giants", "capitals", "indians", "titans", "riders", "knight", "warriors", "chargers", "lions", "royals",
           "final", "season", "match", "team", "runs", "wickets", "player", "playoffs", "orange", "purple", "cap",
           "the", "most", "highest", "ever", "who", "what", "which", "how", "many", "much", "ipl", "did", "has",
@@ -110,9 +111,11 @@ def _seasons(text: str, latest: int) -> list[tuple[int, int]]:
         add(m, (latest, latest))
     for m in re.finditer(r"\b(previous|the season before)\s+(season|year)\b", t):
         add(m, (latest - 1, latest - 1))
-    for m in re.finditer(r"\blast\s+(\d|two|three|five)\s+(seasons|years)\b", t):
-        n = {"two": 2, "three": 3, "five": 5}.get(m.group(1)) or int(m.group(1))
-        add(m, (latest - n + 1, latest))
+    words = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
+    for m in re.finditer(r"\b(?:last|past|previous|recent)\s+(\d{1,2}|two|three|four|five|six|seven|eight|nine|ten)\s+"
+                         r"(?:ipl\s+)?(?:seasons|years|editions)\b", t):
+        n = words.get(m.group(1)) or int(m.group(1))
+        add(m, (max(latest - n + 1, 2008), latest))
     for m in re.finditer(r"\b(?:ipl\s*)?(20\d{2})\b", t):
         y = int(m.group(1))
         add(m, (y, y))
@@ -165,7 +168,9 @@ class QueryParser:
             w, suffix = (pm.group(1), pm.group(2)) if pm else (full, "")
             lw = w.lower()
             if (len(lw) < 5 or "'" in lw or lw in STOPWORDS or lw in self.vocab or lw in self.correction_targets
-                    or lw in self.surnames or lw in COMMON):
+                    or lw in self.surnames or lw in COMMON
+                    or (lw.endswith("s") and (lw[:-1] in self.correction_targets or lw[:-1] in self.vocab
+                                              or lw[:-1] in COMMON))):  # plurals of known words: "seasons"
                 return full
             hit = difflib.get_close_matches(lw, self.correction_targets, n=1, cutoff=0.84)
             if not hit:  # swapped letters ("kholi" -> "kohli") among well-known surnames
@@ -277,7 +282,9 @@ class QueryParser:
             return "nickname", None, order, limit
         if len(players) == 1 and (m := WHO_IS.match(q)) and m.group(1).lower() in _NICK_ALIASES:
             return "nickname", None, order, limit  # "Who is Thala?"
-        if len(players) >= 2 and not teams and COMPARE.search(q) and len(periods) < 2:
+        if len(players) >= 2 and not teams and len(periods) < 2:
+            # two players named: a comparison, or a batter-v-bowler match-up ("Kohli against Bumrah").
+            # Never answer about only the first one.
             return "compare_players", None, order, limit
         if CHAMPION.search(q) and not players and metric in (None, "wins", "runs", "matches"):
             return "champion", None, order, limit

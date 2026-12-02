@@ -13,9 +13,13 @@
 <body>
   <header class="board">
     <div class="board-inner">
-      <p class="brand">AegisIQ</p>
+      <nav class="topnav" aria-label="Site">
+        <a class="brand" href="/">AegisIQ</a>
+        <a href="/" aria-current="page">Ask a question</a>
+        <a href="/seasons">Seasons</a>
+      </nav>
       <h1>What would you like to know about the IPL?</h1>
-      <p class="lede" id="lede">Every answer is worked out from the ball-by-ball record of every IPL match, and shows where each fact came from.</p>
+      <p class="lede" id="lede">Answers come from the ball-by-ball record of every IPL match since 2008, updated as new matches are played. Every answer shows where its facts came from.</p>
 
       <div id="key-row" class="key-row hidden">
         <label for="apikey">Access key</label>
@@ -29,6 +33,9 @@
         <button type="submit">Ask</button>
       </form>
       <div class="chips" id="examples" aria-label="Example questions"></div>
+      <p class="scope"><strong>What it knows:</strong> results, scorecards, player and team stats, records, points
+        tables and well-known nicknames. <strong>What it doesn't:</strong> captaincy, auctions, salaries, injuries,
+        team news or predictions. It will say so rather than guess.</p>
     </div>
   </header>
 
@@ -38,12 +45,32 @@
         <h2>Try a question</h2>
         <p>Ask about a player, a team, a season or a match. You can use nicknames like Thala, Hitman or SKY, and team short names like CSK or RCB.</p>
         <p>Or pick a season from the list. AegisIQ found these by comparing every team and regular player with their own previous seasons. It will explain what changed.</p>
+        <section class="browse">
+          <h2>Browse a season</h2>
+          <p>Champion, final, Orange and Purple Cap, points table and every match.</p>
+          <nav class="yearlinks" id="yearlinks" aria-label="Seasons"><a href="/seasons">All seasons</a></nav>
+        </section>
       </div>
 
       <article id="result" class="hidden">
         <p id="status" class="status"></p>
         <div id="answer" class="answer"></div>
         <p id="assumed" class="assumed hidden"></p>
+
+        <div id="actions" class="actions">
+          <button type="button" id="share">Copy link to this answer</button>
+          <div class="fb" role="group" aria-label="Was this answer right?">
+            <span class="fb-label">Was this answer right?</span>
+            <button type="button" data-rating="up" aria-pressed="false">Yes</button>
+            <button type="button" data-rating="down" aria-pressed="false">No</button>
+          </div>
+          <form id="fb-form" class="fb-form hidden">
+            <label for="fb-comment" class="sr-only">What was wrong?</label>
+            <input id="fb-comment" maxlength="1000" placeholder="What was wrong? (optional)" />
+            <button type="submit">Send</button>
+          </form>
+          <p id="fb-thanks" class="fb-thanks hidden" role="status"></p>
+        </div>
 
         <section id="factors-wrap" class="hidden">
           <h3>What changed</h3>

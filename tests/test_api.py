@@ -7,7 +7,7 @@ fastapi = pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from aegisiq.api import main as api  # noqa: E402
-from aegisiq.api.security import KeyStore, QueryLog, RateLimiter  # noqa: E402
+from aegisiq.api.security import FeedbackLog, KeyStore, QueryLog, RateLimiter  # noqa: E402
 from aegisiq.service import get_service  # noqa: E402
 
 KEYS = {
@@ -22,6 +22,7 @@ KEYS = {
 def client(svc):
     api.app.dependency_overrides[get_service] = lambda: svc
     api.app.state.query_log = QueryLog(None)  # don't write log files during tests
+    api.app.state.feedback = FeedbackLog(None)
     with TestClient(api.app) as c:
         yield c
     api.app.dependency_overrides.clear()
@@ -132,3 +133,25 @@ def test_usage(client, secured):
     client.post("/query", json={"question": "Who won IPL 2019?"}, headers=H("k-viewer"))
     s = client.get("/usage", headers=H("k-analyst")).json()
     assert s["queries"] >= 1 and "abstention_rate" in s
+
+
+def test_season_pages_and_api(client):
+    assert client.get("/seasons").status_code == 200 and "season.js" in client.get("/seasons/2016").text
+    index = client.get("/api/seasons").json()
+    assert index[0]["season"] >= index[-1]["season"] and any(s["season"] == 2016 for s in index)
+    d = client.get("/api/seasons/2016").json()
+    assert d["champion"] == "Sunrisers Hyderabad" and d["final"]["label"] == "Final"
+    caps = {a["key"]: a for a in d["awards"]}
+    assert caps["orange_cap"]["player"] == "Virat Kohli" and caps["orange_cap"]["value"] == "973 runs"
+    assert len(d["matches"]) == 60 and len(d["table"]) == 8
+    assert client.get("/api/seasons/1999").status_code == 404
+
+
+def test_feedback(client, secured):
+    r = client.post("/feedback", json={"question": "Kohli runs in 2016", "rating": "down", "comment": "wrong"},
+                    headers=H("k-viewer"))
+    assert r.status_code == 201
+    assert client.post("/feedback", json={"question": "x", "rating": "meh"}, headers=H("k-viewer")).status_code == 422
+    assert client.get("/feedback", headers=H("k-viewer")).status_code == 403
+    summary = client.get("/feedback", headers=H("k-analyst")).json()
+    assert summary["counts"]["down"] >= 1 and summary["recent"][0]["comment"] == "wrong"

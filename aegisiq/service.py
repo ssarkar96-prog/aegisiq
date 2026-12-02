@@ -89,6 +89,7 @@ class AegisIQ:
             "matches": self.db.scalar("SELECT COUNT(*) FROM matches"),
             "first_season": seasons[0] if seasons else None,
             "last_season": seasons[-1] if seasons else None,
+            "latest_match_date": self.db.scalar("SELECT MAX(date) FROM matches"),
             "documents": len(self.retriever.documents),
             "chunks": self.indexed_chunks,
             "embedder": self.retriever.embedder.name,

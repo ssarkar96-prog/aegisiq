@@ -18,6 +18,7 @@ from __future__ import annotations
 import re
 
 from aegisiq.agents.nlu import METRICS, QueryParser
+from aegisiq.data.catalog import CASE_SENSITIVE_NICKNAMES, TEAM_ALIASES
 from aegisiq.data.names import display
 from aegisiq.schemas import QueryEntities, QueryResponse, ValidationReport
 
@@ -40,6 +41,12 @@ _ASKS_FOR_SUBJECT = re.compile(r"^\s*(?:and |also )?(?:who|whom|whose|which)\b",
 _NO_INHERIT_SEASON = re.compile(r"\b(career|ever|all[- ]time|overall|in total|so far|altogether|every season|"
                                 r"each season|history)\b", re.I)
 _MATCH_REF = re.compile(r"\b(?:that|the|this) (?:match|game)\b", re.I)
+# an elliptical follow-up: "...and Rohit's?", "what about 2017?", "and for CSK?"
+_ELLIPSIS_LEAD = re.compile(r"^\s*(?:and|&|but|also|then)?\s*(?:what|how)?\s*(?:about)?\s*", re.I)
+_ELLIPSIS_FILL = re.compile(r"\b(?:in|for|during|the|season|ipl|then|too|as well|same|of|with|at)\b|['?.!,]|\bs\b", re.I)
+_TAIL = re.compile(r"\s*,?\s+(?:and|&|but)\s+(?=\S[^,;?]{0,40}\??\s*$)", re.I)
+_SEASON_TEXT = re.compile(r"\b(?:in |during |for )?(?:ipl\s*)?20\d{2}(?:\s*(?:-|–|to)\s*(?:20)?\d{2})?\b|"
+                          r"\bfrom ipl 20\d{2} to 20\d{2}\b", re.I)
 _JOIN = re.compile(r"^\s*(?:,|and|&|plus|as well as)\s*(?:(?:his|her|their|the|how many|what (?:was|were|is|are)"
                    r"(?: (?:his|her|their|the))?)\s+)?$", re.I)
 
@@ -52,12 +59,16 @@ class Decomposer:
     def split(self, question: str) -> list[str]:
         clauses = [c for part in _HARD.split(question.strip()) for c in _SOFT.split(part)]
         clauses = [c.strip(" ,;") for c in clauses if c and len(c.strip(" ,;?.")) > 2]
+        clauses = [p for c in clauses for p in self._split_tail(c)]
         if not clauses:
             return [question]
         out: list[str] = []
         prev: QueryEntities | None = None
         for clause in clauses:
-            text = self._resolve(clause, prev) if prev is not None else clause
+            if prev is not None and self._is_ellipsis(clause):
+                text = self._swap(out[-1], prev, clause)  # "...and Rohit's?" -> the last question, about Rohit
+            else:
+                text = self._resolve(clause, prev) if prev is not None else clause
             for sub in self._split_metrics(text):
                 out.append(sub)
             prev = self.parser.parse(out[-1])
@@ -98,6 +109,62 @@ class Decomposer:
             return f"{subject}'s" if poss else subject
 
         return _PRONOUN.sub(repl, part)
+
+    # ------------------------------------------------------------------ ellipsis
+    def _is_ellipsis(self, clause: str) -> bool:
+        """True when a clause is only a new player/team and/or season: "and Rohit's?", "what about 2017?"."""
+        body = _ELLIPSIS_LEAD.sub("", clause, count=1)
+        e = self.parser.parse(body)
+        if not (e.players or e.teams or e.start_season) or e.operation not in ("stat", "team_record") or e.metric:
+            return False
+        rest = _SEASON_TEXT.sub(" ", body)
+        for name in self._names(e):
+            rest = re.sub(re.escape(name), " ", rest, flags=re.I)
+        return not _ELLIPSIS_FILL.sub(" ", rest).strip()
+
+    def _split_tail(self, clause: str) -> list[str]:
+        """Split "Kohli's runs in 2016 and Rohit's?" at the last "and" when what follows is an ellipsis."""
+        whole = self.parser.parse(clause)
+        if whole.operation in ("change", "compare_players", "head_to_head") or re.search(r"\bbetween\b", clause, re.I):
+            return [clause]
+        parts = _TAIL.split(clause)
+        if len(parts) < 2 or not self._is_ellipsis(parts[-1]):
+            return [clause]
+        head = " and ".join(parts[:-1]) if len(parts) > 2 else parts[0]
+        h = self.parser.parse(head)
+        if not (h.metric or h.start_season or h.operation != "stat"):
+            return [clause]  # "Kohli and Rohit": no question to repeat
+        return [head, parts[-1]]
+
+    def _names(self, e: QueryEntities) -> list[str]:
+        """Every way the question may have named its players / teams (longest first)."""
+        names: set[str] = set()
+        for p in e.players:
+            full = display(p).split()
+            names |= {p, display(p), full[-1], " ".join(full[1:])}  # "de Villiers" too
+            names |= {a for a, v in list(self.parser.full.items()) + list(self.parser.nick.items()) if v == p}
+            names |= {a for a, v in CASE_SENSITIVE_NICKNAMES.items() if v == p}
+        for t in e.teams:
+            names |= {t} | {a for a, v in TEAM_ALIASES.items() if v == t}
+        return sorted((n for n in names if len(n) >= 2), key=len, reverse=True)
+
+    def _swap(self, previous: str, prev: QueryEntities, clause: str) -> str:
+        new = self.parser.parse(_ELLIPSIS_LEAD.sub("", clause, count=1))
+        text = previous
+        subject = self._subject(new)
+        if subject:
+            for name in self._names(prev):
+                pattern = rf"(?<!\w){re.escape(name)}(?!\w)"
+                if re.search(pattern, text, re.I):
+                    text = re.sub(pattern, subject, text, count=1, flags=re.I)
+                    break
+            else:
+                text = f"{text.rstrip(' ?')} ({subject})"
+        when = self._when(new)
+        if when:
+            text = _SEASON_TEXT.sub(f"in {when}", text, count=1) if _SEASON_TEXT.search(text) else \
+                f"{text.rstrip(' ?')} in {when}"
+        return text
 
     # ------------------------------------------------------------------ helpers
     @staticmethod

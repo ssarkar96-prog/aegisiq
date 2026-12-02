@@ -273,6 +273,10 @@ class AnalyticsEngine:
                 if list(vals.values()).count(vals[best]) == 1:
                     lead = f"On {label}, {dn(best)} is ahead {scope}"
         # batter v bowler match-up, both ways, when they have actually faced each other
+        matchup_q = bool(re.search(r"\b(against|off|dismiss\w*|out|faced?|facing|bowl(?:ed|ing|s)? (?:to|at))\b", q))
+        if matchup_q:  # "How many runs has Kohli scored against Bumrah?": the match-up is the answer
+            sents, lead = [], None
+        found_matchup = False
         for a in keys:
             for b in keys:
                 if a == b:
@@ -281,10 +285,13 @@ class AnalyticsEngine:
                         SUM(CASE WHEN player_out=? AND wicket_kind NOT IN ('run out','retired hurt','retired out',
                         'obstructing the field') THEN 1 ELSE 0 END) outs FROM deliveries
                         WHERE batter=? AND bowler=? AND season BETWEEN ? AND ?""", (a, a, b, span[0], span[1]))[0]
-                if (r["balls"] or 0) >= 12:
+                if (r["balls"] or 0) >= (1 if matchup_q else 12):
+                    found_matchup = True
                     sents.append(f"When {dn(a)} batted against {dn(b)}'s bowling {scope}, {dn(a)} scored {r['runs']} "
-                                 f"runs off {r['balls']} balls and was dismissed by {dn(b)} "
-                                 + {0: "0 times", 1: "once", 2: "twice"}.get(r["outs"], f"{r['outs']} times"))
+                                 f"runs off {r['balls']} balls " + (f"without being dismissed by {dn(b)}" if not r["outs"] else
+                                 f"and was dismissed by {dn(b)} " + {1: "once", 2: "twice"}.get(r["outs"], f"{r['outs']} times")))
+        if matchup_q and not found_matchup:
+            sents.append(f"{' and '.join(names)} have not faced each other as batter and bowler {scope}")
         note = ("Who is better depends on what you value, such as volume of runs, consistency or scoring speed: "
                 "the scorecards give the numbers, not a verdict")
         if re.search(r"\b(better|greater|best)\b", q):

@@ -13,15 +13,16 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from aegisiq import __version__
-from aegisiq.api.security import Identity, KeyStore, QueryLog, RateLimiter
+from aegisiq.api.security import FeedbackLog, Identity, KeyStore, QueryLog, RateLimiter
 from aegisiq.config import get_settings
 from aegisiq.schemas import Anomaly, Document, InvestigationReport, QueryRequest, QueryResponse
 from aegisiq.service import AegisIQ, get_service
@@ -44,6 +45,7 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 app.state.keys = KeyStore(settings.api_keys)
 app.state.limiter = RateLimiter(settings.rate_limit_per_minute)
 app.state.query_log = QueryLog(settings.data_dir / "logs" / "queries.jsonl" if settings.log_queries else None)
+app.state.feedback = FeedbackLog(settings.data_dir / "logs" / "feedback.jsonl")
 app.state.jobs = {}
 if not app.state.keys.enabled:
     log.warning("AEGIS_API_KEYS not set: running in DEVELOPMENT mode without authentication")
@@ -57,6 +59,13 @@ def warm_up() -> None:
 
 class SqlRequest(BaseModel):
     sql: str
+
+
+class FeedbackRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=500)
+    rating: Literal["up", "down"]
+    comment: str | None = Field(default=None, max_length=1000)
+    answer: str | None = Field(default=None, max_length=4000)  # what the user saw, for later review
 
 
 class EvalRequest(BaseModel):
@@ -100,6 +109,13 @@ def index() -> FileResponse:
     return FileResponse(STATIC / "index.html")
 
 
+@app.get("/seasons", include_in_schema=False)
+@app.get("/seasons/{season}", include_in_schema=False)
+def season_page(season: int | None = None) -> FileResponse:
+    """Season pages; the page loads its data from /api/seasons."""
+    return FileResponse(STATIC / "season.html")
+
+
 @app.get("/health")
 def health(svc: AegisIQ = Depends(get_service)) -> dict:
     return {"status": "ok", "version": __version__, "auth": "api-key" if app.state.keys.enabled else "disabled",
@@ -122,6 +138,38 @@ def query(req: QueryRequest, request: Request, who: Identity = Depends(require("
         "grounding": r.validation.grounding_score, "evidence": [e.ref for e in r.evidence],
         "latency_ms": round((time.perf_counter() - start) * 1000, 1)})
     return r
+
+
+@app.get("/api/seasons")
+def seasons(_: Identity = Depends(require("viewer")), svc: AegisIQ = Depends(get_service)) -> list[dict]:
+    """Every season: champion, runner-up, matches, whether it's still in progress."""
+    from aegisiq.analytics.seasons import season_index
+
+    return season_index(svc.db)
+
+
+@app.get("/api/seasons/{season}")
+def season(season: int, _: Identity = Depends(require("viewer")), svc: AegisIQ = Depends(get_service)) -> dict:
+    """One season: final, Orange/Purple Cap and other awards, points table and every match."""
+    from aegisiq.analytics.seasons import season_detail
+
+    detail = season_detail(svc.db, season)
+    if detail is None:
+        raise HTTPException(404, f"No IPL {season} matches in the data")
+    return detail
+
+
+@app.post("/feedback", status_code=201)
+def feedback(req: FeedbackRequest, request: Request, who: Identity = Depends(require("viewer"))) -> dict:
+    """'Was this answer right?' from the web page."""
+    app.state.feedback.record({"ts": time.time(), "request_id": request.state.request_id, "user": who.user,
+                               **req.model_dump()})
+    return {"status": "recorded"}
+
+
+@app.get("/feedback")
+def feedback_summary(_: Identity = Depends(require("analyst"))) -> dict:
+    return app.state.feedback.summary()
 
 
 @app.get("/anomalies", response_model=list[Anomaly])

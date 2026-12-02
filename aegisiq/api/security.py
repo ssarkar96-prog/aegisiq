@@ -114,3 +114,32 @@ class QueryLog:
                 "abstention_rate": round(self.counters["abstained"] / n, 3),
                 "low_confidence_rate": round(self.counters["low_confidence"] / n, 3),
                 "mean_latency_ms": round(self.counters["latency_ms_total"] / n, 1)}
+
+
+class FeedbackLog:
+    """"Was this answer right?" votes: appended to a JSON-lines file, kept in memory for the summary, and
+    printed to stdout so they also show up in the hosting provider's logs (Render's disk is wiped on
+    every deploy, its logs are not)."""
+
+    def __init__(self, path: Path | None, keep: int = 500):
+        from collections import deque
+
+        self.path = path
+        self.lock = threading.Lock()
+        self.recent: "deque[dict]" = deque(maxlen=keep)
+        self.counts = {"up": 0, "down": 0}
+        if path:
+            path.parent.mkdir(parents=True, exist_ok=True)
+
+    def record(self, entry: dict) -> None:
+        with self.lock:
+            self.counts[entry["rating"]] = self.counts.get(entry["rating"], 0) + 1
+            self.recent.append(entry)
+            if self.path:
+                with open(self.path, "a", encoding="utf-8") as f:
+                    f.write(json.dumps(entry, default=str) + "\n")
+        print("FEEDBACK " + json.dumps(entry, default=str), flush=True)
+
+    def summary(self) -> dict:
+        with self.lock:
+            return {"counts": dict(self.counts), "recent": list(self.recent)[-200:][::-1]}

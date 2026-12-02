@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>IPL seasons | AegisIQ</title>
+  <meta name="description" content="Every IPL season: champions, the final, Orange and Purple Cap, points table and every match, from ball-by-ball records." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=Big+Shoulders+Display:wght@600;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="board">
+    <div class="board-inner">
+      <nav class="topnav" aria-label="Site">
+        <a class="brand" href="/">AegisIQ</a>
+        <a href="/">Ask a question</a>
+        <a href="/seasons" aria-current="page">Seasons</a>
+      </nav>
+      <h1 id="sp-title">IPL seasons</h1>
+      <p class="lede" id="sp-lede">Pick a season to see its champion, the final, the award winners, the points table and every match.</p>
+      <nav class="sp-years" id="sp-years" aria-label="Seasons"></nav>
+      <div id="key-row" class="key-row hidden">
+        <label for="apikey">Access key</label>
+        <input id="apikey" type="password" autocomplete="off" placeholder="Paste the key you were given" />
+        <button id="save-key" type="button" class="ghost">Save key</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="sp-main" id="sp-main" aria-live="polite">
+    <p class="thinking">Loading…</p>
+  </main>
+
+  <footer class="foot">
+    <p>Everything on this page is computed from <a href="https://cricsheet.org">Cricsheet</a>'s ball-by-ball records
+      (Open Data Commons Attribution License). Awards that aren't in the match data, such as the official Player of the
+      Tournament, aren't shown. Not affiliated with the IPL or BCCI.</p>
+  </footer>
+  <script src="/static/season.js"></script>
+</body>
+</html>

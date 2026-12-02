@@ -20,6 +20,7 @@ const STATUS = {
 const VERDICT = { supported: "Big factor", weak: "Small factor", unsupported: "Not a factor" };
 
 let authNeeded = false;
+let current = null; // { question, answer } of the answer on screen, for sharing and feedback
 let anomalies = [];
 let railKind = "team";
 let railShown = 12;
@@ -126,6 +127,7 @@ function thinking(msg) {
   $("#result").classList.remove("hidden");
   $("#status").textContent = "";
   $("#answer").innerHTML = `<p class="thinking">${esc(msg)}</p>`;
+  $("#actions").classList.add("hidden");
   ["#evidence", "#claims", "#trace"].forEach((s) => ($(s).innerHTML = ""));
   $("#factors-wrap").classList.add("hidden");
   $("#assumed").classList.add("hidden");
@@ -133,17 +135,60 @@ function thinking(msg) {
 
 function failed(e) { $("#answer").innerHTML = `<p>${esc(e.message)}</p>`; }
 
+function setCurrent(question, answer) {
+  current = { question, answer };
+  try { history.replaceState(null, "", `/?q=${encodeURIComponent(question)}`); } catch {}
+  $("#share").textContent = "Copy link to this answer";
+  document.querySelectorAll(".fb button").forEach((b) => b.setAttribute("aria-pressed", "false"));
+  $("#fb-form").classList.add("hidden");
+  $("#fb-thanks").classList.add("hidden");
+  $("#fb-comment").value = "";
+  $("#actions").classList.remove("hidden");
+}
+
 async function ask(q) {
   $("#question").value = q;
   thinking("Checking the scorebook…");
-  try { render(await api("/query", { method: "POST", body: JSON.stringify({ question: q }) })); }
-  catch (e) { failed(e); }
+  try {
+    const r = await api("/query", { method: "POST", body: JSON.stringify({ question: q }) });
+    render(r);
+    setCurrent(q, r.answer);
+  } catch (e) { failed(e); }
+}
+
+async function copyLink() {
+  if (!current) return;
+  const url = `${location.origin}/?q=${encodeURIComponent(current.question)}`;
+  let ok = false;
+  try { await navigator.clipboard.writeText(url); ok = true; } catch {
+    const t = document.createElement("textarea");
+    t.value = url; document.body.appendChild(t); t.select();
+    try { ok = document.execCommand("copy"); } catch {}
+    t.remove();
+  }
+  $("#share").textContent = ok ? "Link copied" : "Copy failed";
+  if (!ok) { $("#fb-thanks").textContent = url; $("#fb-thanks").classList.remove("hidden"); }
+}
+
+async function sendFeedback(rating, comment) {
+  if (!current) return;
+  $("#fb-form").classList.add("hidden");
+  try {
+    await api("/feedback", { method: "POST", body: JSON.stringify({
+      question: current.question, rating, comment: comment || null, answer: (current.answer || "").slice(0, 4000) }) });
+    $("#fb-thanks").textContent = rating === "up" ? "Thanks, noted." : "Thanks. This answer has been flagged for review.";
+  } catch (e) { $("#fb-thanks").textContent = `Couldn't send that: ${e.message}`; }
+  $("#fb-thanks").classList.remove("hidden");
 }
 
 async function investigate(a) {
   thinking(`Comparing ${a.subject} in ${a.season} with their previous seasons…`);
-  try { render(await api(`/investigate/${encodeURIComponent(a.anomaly_id)}`, { method: "POST" })); }
-  catch (e) { failed(e); }
+  try {
+    const r = await api(`/investigate/${encodeURIComponent(a.anomaly_id)}`, { method: "POST" });
+    render(r);
+    // a question that leads back to this investigation when shared
+    setCurrent(`What changed for ${a.subject} in ${a.season}?`, r.narrative);
+  } catch (e) { failed(e); }
 }
 
 function shortLine(a) {
@@ -187,14 +232,33 @@ async function init() {
     railKind = b.dataset.kind; railShown = 12; renderRail();
   }));
   $("#more").addEventListener("click", () => { railShown += 20; renderRail(); });
+  $("#share").addEventListener("click", copyLink);
+  document.querySelectorAll(".fb button").forEach((b) => b.addEventListener("click", () => {
+    document.querySelectorAll(".fb button").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    if (b.dataset.rating === "up") sendFeedback("up");
+    else { $("#fb-thanks").classList.add("hidden"); $("#fb-form").classList.remove("hidden"); $("#fb-comment").focus(); }
+  }));
+  $("#fb-form").addEventListener("submit", (e) => { e.preventDefault(); sendFeedback("down", $("#fb-comment").value.trim()); });
+
+  const shared = new URLSearchParams(location.search).get("q");  // opened from a shared link
+  if (shared && shared.trim().length >= 3) ask(shared.trim().slice(0, 300));
 
   try {
     const h = await api("/health");
     authNeeded = h.auth === "api-key";
     if (authNeeded && !apiKey()) showKeyRow();
-    const n = h.matches ? Number(h.matches).toLocaleString("en-IN") : "every";
-    $("#lede").textContent = `Every answer is worked out from the ball-by-ball record of ${n} IPL matches ` +
-      `(${h.first_season ?? 2008}-${h.last_season ?? ""}), and shows where each fact came from.`;
+    const n = h.matches ? Number(h.matches).toLocaleString("en-IN") : null;
+    const latest = h.latest_match_date
+      ? new Date(`${h.latest_match_date}T12:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" })
+      : null;
+    $("#lede").textContent = `Answers come from the ball-by-ball record of every IPL match since ${h.first_season ?? 2008}` +
+      (n ? `: ${n} matches so far${latest ? `, the latest on ${latest}` : ""}` : "") +
+      `. New matches are added as they're played, and every answer shows where its facts came from.`;
+    if (h.first_season && h.last_season) {
+      const years = [];
+      for (let y = h.last_season; y >= h.first_season; y--) years.push(`<a href="/seasons/${y}">${y}</a>`);
+      $("#yearlinks").innerHTML = years.join("") + `<a href="/seasons">All seasons</a>`;
+    }
     $("#engine").textContent = `Engine: ${h.embedder} search, ${h.reranker} reranking, ${h.validator} fact checking.`;
   } catch { /* status is optional */ }
   loadRail();
