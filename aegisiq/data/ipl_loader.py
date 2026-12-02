@@ -127,7 +127,9 @@ def load(zip_path: Path, db: Database) -> dict:
     champions = []
     for season, ms in by_season.items():
         playoffs = [m for m in ms if m["stage"] == "playoff"]
-        if playoffs:
+        # a season is only decided once its whole playoff round is in the data (semis + final up to
+        # 2010, Qualifier 1 / Eliminator / Qualifier 2 / Final since 2011); otherwise it's in progress
+        if len(playoffs) >= (3 if season <= 2010 else 4):
             final = max(playoffs, key=lambda m: (m["date"], m["match_id"]))
             final["stage"] = "final"
             if final["winner"]:

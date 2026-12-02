@@ -116,9 +116,17 @@ python -m aegisiq.evaluation.hard_eval --split blind    # blind cases: never tun
 
 ### Deploy free on Render
 - **Language:** Python 3
-- **Build command:** `pip install -r requirements-lite.txt && python -m aegisiq.data.seed`
+- **Build command:** `pip install -r requirements-lite.txt && python -m aegisiq.data.update && python -m aegisiq.data.seed`
 - **Start command:** `uvicorn aegisiq.api.main:app --host 0.0.0.0 --port $PORT`
 - **Environment:** `PYTHON_VERSION=3.12.10`, and optionally `AEGIS_API_KEYS` (see below)
+
+### Keeping the data current
+Cricsheet adds new IPL matches to its zip during each season. The build runs `python -m aegisiq.data.update`,
+which downloads the latest zip and uses it only if it's valid and has at least as many matches. Otherwise it
+keeps the bundled copy. `.github/workflows/refresh-data.yml` calls a Render deploy hook every day from March
+to June and weekly the rest of the year (add the hook URL as the `RENDER_DEPLOY_HOOK_URL` repository secret).
+A season still in progress is shown as such: there's no champion until its final is in the data, team
+records say "the season is still in progress", and it isn't flagged as a standout season until it's over.
 
 ### Authentication (optional)
 ```bash

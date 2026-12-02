@@ -174,19 +174,20 @@ class AnomalyDetector:
         if self._cache is not None and not refresh:
             return self._cache
         found: list[Anomaly] = []
+        done = self.db.completed_seasons()  # a half-played season isn't compared until it's over
         for team in self.db.teams():
             s = self.team_series(team)
-            found += [a for season in s if (a := self._team(team, season, s))]
+            found += [a for season in s if season in done and (a := self._team(team, season, s))]
         regulars = [r["batter"] for r in self.db.query(
             "SELECT batter FROM batting GROUP BY batter HAVING SUM(balls) >= ?", (self.cfg.batter_min_balls * 3,))]
         for p in regulars:
             s = self.batter_series(p)
-            found += [a for season in s if (a := self._batter(p, season, s))]
+            found += [a for season in s if season in done and (a := self._batter(p, season, s))]
         bowlers = [r["bowler"] for r in self.db.query(
             "SELECT bowler FROM bowling GROUP BY bowler HAVING SUM(balls) >= ?", (self.cfg.bowler_min_balls * 3,))]
         for p in bowlers:
             s = self.bowler_series(p)
-            found += [a for season in s if (a := self._bowler(p, season, s))]
+            found += [a for season in s if season in done and (a := self._bowler(p, season, s))]
         rank = {"high": 0, "medium": 1, "low": 2}
         found.sort(key=lambda a: (a.kind.subject_type != "team", rank[a.severity], -a.season))
         self._cache = found

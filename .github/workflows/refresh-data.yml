@@ -1,0 +1,22 @@
+# Rebuilds the live site on Render so it downloads the latest Cricsheet IPL data.
+# Setup: Render -> your service -> Settings -> Deploy Hook -> copy the URL;
+#        GitHub -> repo -> Settings -> Secrets and variables -> Actions -> New repository secret
+#        name: RENDER_DEPLOY_HOOK_URL, value: the copied URL.
+name: Refresh IPL data
+
+on:
+  schedule:
+    - cron: "17 3 * 3-6 *"          # every day from March to June (IPL season), 08:47 IST
+    - cron: "17 3 * 1,2,7-12 1"     # every Monday the rest of the year
+  workflow_dispatch: {}              # "Run workflow" button for a manual refresh
+
+jobs:
+  redeploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Render deploy
+        env:
+          HOOK: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -z "$HOOK" ]; then echo "RENDER_DEPLOY_HOOK_URL secret is not set"; exit 1; fi
+          curl -fsS -X POST "$HOOK" > /dev/null && echo "Render deploy triggered"

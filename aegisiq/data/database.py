@@ -110,6 +110,10 @@ class Database:
     def seasons(self) -> list[int]:
         return [r["season"] for r in self.query("SELECT DISTINCT season FROM matches ORDER BY season")]
 
+    def completed_seasons(self) -> set[int]:
+        """Seasons whose final is in the data. A season still being played isn't complete."""
+        return {r["season"] for r in self.query("SELECT season FROM champions")}
+
     def latest_season(self) -> int:
         return int(self.scalar("SELECT MAX(season) FROM matches") or 2026)
 

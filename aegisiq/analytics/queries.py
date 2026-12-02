@@ -300,9 +300,12 @@ class AnalyticsEngine:
                     "reached the playoffs" if self.db.scalar(
                         "SELECT COUNT(*) FROM matches WHERE season=? AND stage<>'league' AND (team1=? OR team2=?)",
                         (season, tm, tm)) else "did not reach the playoffs")
+            if not ch:
+                fate = ("have reached the playoffs (the season is still in progress)" if fate == "reached the playoffs"
+                        else "the season is still in progress")
             from aegisiq.data.ipl_docs import ordinal
 
-            stmt = (f"{tm} finished {ordinal(st['position'])} of {st['n']} in the IPL {season} league table with {st['won']} wins "
+            stmt = (f"{tm} {'finished' if ch else 'are'} {ordinal(st['position'])} of {st['n']} in the IPL {season} league table with {st['won']} wins "
                     f"and {st['lost']} losses ({st['points']} points, net run rate {st['nrr']:+.3f}), and {fate}")
             return Analysis(stmt, f"SQL result — {stmt}.", st["position"])
         if m in ("runs", "sixes", "fours", "wickets", "team_total"):
@@ -449,8 +452,9 @@ class AnalyticsEngine:
                                  f"ORDER BY position {'ASC' if desc else 'DESC'} LIMIT ?", (season, lim))
             if not rows:
                 return Analysis(f"There is no league table for IPL {season} in the data", "")
-            parts = [f"{r['position']}. {r['name']} {r['value']} points" for r in rows]
-            verb = "topped" if desc else "finished bottom of"
+            parts = [f"{r['name']} {r['value']} points (position {r['position']})" for r in rows]
+            done = season in self.db.completed_seasons()
+            verb = ("topped" if desc else "finished bottom of") if done else ("lead" if desc else "are bottom of")
             stmt = f"{rows[0]['name']} {verb} the IPL {season} league table. Table: " + "; ".join(parts)
             return Analysis(stmt, f"SQL result — IPL {season} league table: " + "; ".join(parts) + ".", rows[0]["name"], rows)
         teams = [t for t in self.db.teams()]
@@ -509,6 +513,13 @@ class AnalyticsEngine:
         if e.start_season:
             rows = self.db.query("SELECT * FROM champions WHERE season BETWEEN ? AND ? ORDER BY season",
                                  (e.start_season, e.end_season or e.start_season))
+            if not rows and e.start_season in self.all_seasons:
+                n = self.db.scalar("SELECT COUNT(*) FROM matches WHERE season=?", (e.start_season,))
+                lead = self.db.query("SELECT team, points FROM standings WHERE season=? ORDER BY position LIMIT 1",
+                                     (e.start_season,))
+                stmt = (f"IPL {e.start_season} has not finished yet in this data: {n} matches played so far"
+                        + (f", with {lead[0]['team']} top of the table on {lead[0]['points']} points" if lead else ""))
+                return Analysis(stmt, f"SQL result — {stmt}.")
             if not rows:
                 return Analysis(f"There is no completed IPL final in the data for {e.start_season} (the data covers "
                                 f"{self.all_seasons[0]}-{self.all_seasons[-1]})", "")

@@ -120,10 +120,16 @@ def season_reviews(db: Database) -> list[Document]:
             paras.append(f"{c['champion']} won IPL {season}, beating {c['runner_up']} in the final at {final['venue']} "
                          f"on {final['date']}. {result_sentence(final)} Player of the final: "
                          f"{dn(final['player_of_match'])}.")
-        paras.append(f"IPL {season} had {len(table)} teams and {n_matches} matches. League stage winner: "
-                     f"{table[0]['team']} ({table[0]['won']} wins, {table[0]['points']} points). Playoff places went to "
-                     + ", ".join(t["team"] for t in table[:4]) + f". {table[-1]['team']} finished last with "
-                     f"{table[-1]['won']} wins from {table[-1]['played']} matches.")
+        if c:
+            paras.append(f"IPL {season} had {len(table)} teams and {n_matches} matches. League stage winner: "
+                         f"{table[0]['team']} ({table[0]['won']} wins, {table[0]['points']} points). Playoff places went to "
+                         + ", ".join(t["team"] for t in table[:4]) + f". {table[-1]['team']} finished last with "
+                         f"{table[-1]['won']} wins from {table[-1]['played']} matches.")
+        else:
+            paras.append(f"IPL {season} is still in progress in this data: {n_matches} matches played so far, up to "
+                         f"{db.scalar('SELECT MAX(date) FROM matches WHERE season=?', (season,))}. "
+                         f"{table[0]['team']} lead the table ({table[0]['won']} wins, {table[0]['points']} points) and "
+                         f"{table[-1]['team']} are bottom with {table[-1]['won']} wins from {table[-1]['played']} matches.")
         ob = _top_batters(db, "season=?", (season,), 3)
         pb = _top_bowlers(db, "season=?", (season,), 3)
         paras.append(f"Orange Cap (most runs): {dn(ob[0]['batter'])} with {ob[0]['runs']} runs in {ob[0]['inns']} innings. "
@@ -163,11 +169,15 @@ def team_season_reviews(db: Database) -> list[Document]:
             fate = f"went on to win the title, beating {c['runner_up']} in the final"
         elif c and c["runner_up"] == tm:
             fate = f"reached the final but lost to {c['champion']}"
+        elif not c:
+            fate = ("have reached the playoffs; the season is still in progress" if tm in playoff_teams[season]
+                    else "the season is still in progress")
         elif tm in playoff_teams[season]:
             fate = "reached the playoffs but did not make the final"
         else:
             fate = "did not qualify for the playoffs"
-        paras = [f"{tm} finished {ordinal(st['position'])} of {st['n']} in the IPL {season} league stage with "
+        verb = "finished" if c else "are"
+        paras = [f"{tm} {verb} {ordinal(st['position'])} of {st['n']} in the IPL {season} league stage with "
                  f"{st['won']} wins and {st['lost']} losses from {st['played']} matches ({st['points']} points, "
                  f"net run rate {st['nrr']:+.3f}), and {fate}."]
         bat = _top_batters(db, "season=? AND team=?", (season, tm), 3)
